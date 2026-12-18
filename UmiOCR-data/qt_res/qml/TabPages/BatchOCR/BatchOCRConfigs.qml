@@ -41,6 +41,11 @@ Configs {
                 "toolTip": qsTr("导入文件夹时，导入子文件夹中全部图片"),
                 "default": false,
             },
+            "autoMultiProcess": {
+                "title": qsTr("自动多进程加速"),
+                "default": false,
+                "toolTip": qsTr("不勾选：单进程顺序处理（最省内存）。\n勾选后：自动根据 CPU 物理核心数和可用内存拉起多个本地 OCR 进程并发识别，严格按原顺序输出结果，并在任务结束/暂停/停止时自动回收进程。"),
+            },
             "dirType": {
                 "title": qsTr("保存到"),
                 "optionsList": [

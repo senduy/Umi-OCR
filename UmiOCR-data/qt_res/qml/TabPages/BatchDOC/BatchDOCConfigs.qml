@@ -83,6 +83,11 @@ Configs {
                 "default": true,
                 "toolTip": qsTr("纯离线 CPU 运行：启用自适应空白分块防双栏粘连、低对比度扫描件增强及低置信度行高清白边二次复核。"),
             },
+            "autoMultiProcess": {
+                "title": qsTr("自动多进程加速"),
+                "default": false,
+                "toolTip": qsTr("不勾选：单进程顺序处理（最省内存）。\n勾选后：自动根据 CPU 物理核心数和可用内存拉起多个本地 OCR 进程并发识别，仍严格按原页码顺序生成双层 PDF，并在任务结束/暂停/停止时自动回收进程。"),
+            },
             "removeRedSeal": {
                 "title": qsTr("去除红色印章干扰"),
                 "default": false,

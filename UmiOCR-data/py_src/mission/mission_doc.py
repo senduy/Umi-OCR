@@ -5,6 +5,8 @@
 # API所有页数page 均为1开始
 
 import fitz  # PyMuPDF
+import queue
+import threading
 import time
 import math
 from PIL import Image
@@ -13,6 +15,7 @@ from io import BytesIO
 from umi_log import logger
 from .mission import Mission
 from .mission_ocr import MissionOCR
+from .ocr_pool import compute_auto_workers, OcrWorkerPool
 from ..ocr.tbpu import getParser
 from ..ocr.tbpu import IgnoreArea
 from ..ocr.tbpu.parser_tools.paragraph_parse import word_separator  # 上下句间隔符
@@ -105,6 +108,7 @@ class _MissionDocClass(Mission):
             return msg
         msnInfo["doc"] = doc
         msnInfo["path"] = msnPath
+        msnInfo["password"] = password
         # =============== 拦截 onEnd ===============
         msnInfo["sourceOnEnd"] = msnInfo["onEnd"] if "onEnd" in msnInfo else None
         msnInfo["onEnd"] = self._preOnEnd
@@ -268,8 +272,16 @@ class _MissionDocClass(Mission):
                         ocrArgd[k] = 2880
         return ocrArgd
 
-    def msnTask(self, msnInfo, pno):  # 执行msn。pno为当前页数
-        doc = msnInfo["doc"]  # 文档对象
+    def _process_page(
+        self,
+        doc,
+        msnInfo,
+        pno,
+        ocr_runner=None,
+        tbpu_list=None,
+        cancel_event=None,
+        apply_throttle=True,
+    ):  # 执行单页识别逻辑，支持单进程与多进程工作线程复用
         page = doc[pno]  # 页面对象
         argd = msnInfo["argd"]  # 参数
         extractionMode = argd.get("doc.extractionMode", "mixed")  # OCR内容模式
@@ -282,6 +294,9 @@ class _MissionDocClass(Mission):
         remove_red_seal = bool(argd.get("doc.removeRedSeal", False))
         gov_post_fix = bool(argd.get("doc.govPostFix", True))
         errMsg = ""  # 本次任务流程的异常信息
+
+        if cancel_event is not None and cancel_event.is_set():
+            return {"code": 101, "data": ""}
 
         # =============== 提取图片和原文本 ===============
         imgs = []  # 待OCR的图片列表
@@ -428,13 +443,19 @@ class _MissionDocClass(Mission):
             sep = word_separator(tbs[i1]["text"][-1], tbs[i2]["text"][0])
             tbs[i1]["end"] = sep
 
+        if cancel_event is not None and cancel_event.is_set():
+            return {"code": 101, "data": ""}
+
         # =============== 调用OCR，将 imgs 的内容提取出来放入 tbs ===============
         ocrArgd = {}
         ocr_tbs = []
         if imgs:
             ocrArgd = self._prepare_ocr_argd(argd, high_acc_offline)
-            # 调用OCR，堵塞等待任务完成
-            ocrList = MissionOCR.addMissionWait(ocrArgd, imgs)
+            # 调用OCR，单进程走全局 MissionOCR 队列，多进程走当前线程专属 worker 实例
+            if ocr_runner is None:
+                ocrList = MissionOCR.addMissionWait(ocrArgd, imgs)
+            else:
+                ocrList = ocr_runner(imgs)
             # 整理OCR结果
             for o in ocrList:
                 res = o["result"]
@@ -467,6 +488,9 @@ class _MissionDocClass(Mission):
 
             tbs.extend(ocr_tbs)
 
+        if cancel_event is not None and cancel_event.is_set():
+            return {"code": 101, "data": ""}
+
         # =============== 离线 CPU 二阶段高清复核（默认纯离线） ===============
         has_ocr_tbs = any(tb.get("from") == "ocr" for tb in tbs)
         if high_acc_offline and has_ocr_tbs:
@@ -485,8 +509,14 @@ class _MissionDocClass(Mission):
                 if crops:
                     crop_indices = [c[0] for c in crops]
                     crop_msns = [c[1] for c in crops]
-                    pass2_res = MissionOCR.addMissionWait(ocrArgd, crop_msns)
+                    if ocr_runner is None:
+                        pass2_res = MissionOCR.addMissionWait(ocrArgd, crop_msns)
+                    else:
+                        pass2_res = ocr_runner(crop_msns)
                     tbs = apply_offline_pass2_results(tbs, crop_indices, pass2_res)
+
+        if cancel_event is not None and cancel_event.is_set():
+            return {"code": 101, "data": ""}
 
         # =============== 政务公文保守格式纠偏（纯离线正则，零幻觉） ===============
         if gov_post_fix and has_ocr_tbs:
@@ -504,16 +534,17 @@ class _MissionDocClass(Mission):
             tbs = vlm_refiner.refine_page(page_img_cache, page.rect, tbs)
 
         # =============== tbpu文本块后处理 ===============
-        # 忽略区域
+        # 忽略区域（IgnoreArea 为无状态过滤，可安全跨线程共享）
         if msnInfo["ignoreArea"] and tbs:
             # 检查范围
             igStart = msnInfo["ignoreArea"]["start"]
             igEnd = msnInfo["ignoreArea"]["end"]
             if pno >= igStart and pno <= igEnd:
                 tbs = msnInfo["ignoreArea"]["obj"].run(tbs)
-        # 其他tbpu
-        if msnInfo["tbpu"] and tbs:
-            for tbpu in msnInfo["tbpu"]:
+        # 其他tbpu（多进程模式下每个工作线程使用独立实例）
+        active_tbpu = msnInfo["tbpu"] if tbpu_list is None else tbpu_list
+        if active_tbpu and tbs:
+            for tbpu in active_tbpu:
                 tbs = tbpu.run(tbs)
 
         # =============== 组装结果字典 resDict ===============
@@ -529,14 +560,237 @@ class _MissionDocClass(Mission):
             resDict = {"code": 101, "data": ""}
 
         # ===== 仅提取文本时任务速度过快，频繁回调会导致UI卡死，因此故意引入延迟 =====
-        currentTime = time.time()
-        elapsedTime = currentTime - self._lastCallTime
-        # 如果与上一次调用的时间差小于最短间隔，则睡至满足最短间隔
-        if elapsedTime < self._minInterval:
-            t = self._minInterval - elapsedTime
-            time.sleep(t)
-        self._lastCallTime = currentTime
+        if apply_throttle:
+            currentTime = time.time()
+            elapsedTime = currentTime - self._lastCallTime
+            # 如果与上一次调用的时间差小于最短间隔，则睡至满足最短间隔
+            if elapsedTime < self._minInterval:
+                t = self._minInterval - elapsedTime
+                time.sleep(t)
+            self._lastCallTime = currentTime
         return resDict
+
+    def msnTask(self, msnInfo, pno):  # 执行msn。pno为当前页数
+        return self._process_page(
+            msnInfo["doc"],
+            msnInfo,
+            pno,
+            ocr_runner=None,
+            tbpu_list=None,
+            cancel_event=None,
+            apply_throttle=True,
+        )
+
+    def msnRunBatch(self, dictKey, msnInfo, msnList):
+        argd = msnInfo.get("argd", {})
+        if not bool(argd.get("doc.autoMultiProcess", False)):
+            return False
+        if argd.get("doc.extractionMode", "mixed") == "textOnly":
+            return False
+
+        self._msnMutex.lock()
+        pending_pages = list(msnList)
+        self._msnMutex.unlock()
+        total = len(pending_pages)
+        if total <= 1:
+            return False
+
+        plan = compute_auto_workers(total)
+        if plan["workers"] <= 1:
+            return False
+
+        high_acc_offline = bool(argd.get("doc.highAccOffline", True))
+        ocrArgd = self._prepare_ocr_argd(argd, high_acc_offline)
+        pool = OcrWorkerPool(
+            plan["workers"],
+            MissionOCR.createWorkerApi,
+            ocrArgd,
+            plan["threads_per_worker"],
+        )
+        worker_count = pool.start()
+        if worker_count < 2:
+            logger.warning("文档自动多进程未能启动足够工作进程，自动回退至单进程模式。")
+            return False
+
+        logger.info(
+            f"文档处理已启用自动多进程：物理核心={plan['phy_cores']}，"
+            f"可用内存={plan['avail_mb']}MB，进程数={worker_count}，"
+            f"单进程线程={plan['threads_per_worker']}，待处理页数={total}"
+        )
+
+        doc_path = msnInfo["path"]
+        doc_password = msnInfo.get("password", "")
+        task_queue = queue.Queue()
+        result_queue = queue.Queue()
+        stop_event = threading.Event()
+        active_lock = threading.Lock()
+        active_workers = [worker_count]
+
+        def _is_interrupted():
+            self._msnMutex.lock()
+            interrupted = (
+                msnInfo["state"] == "stop" or dictKey not in self._msnInfoDict
+            )
+            self._msnMutex.unlock()
+            return interrupted
+
+        def _make_ocr_runner(worker_api):
+            def _run_tasks(img_tasks):
+                out_list = []
+                for task in img_tasks:
+                    item = dict(task)
+                    if stop_event.is_set():
+                        item["result"] = {"code": 803, "data": "任务提前结束。"}
+                        out_list.append(item)
+                        continue
+                    try:
+                        if "bytes" in item:
+                            r = worker_api.runBytes(item["bytes"])
+                        elif "path" in item:
+                            r = worker_api.runPath(item["path"])
+                        elif "base64" in item:
+                            r = worker_api.runBase64(item["base64"])
+                        else:
+                            r = {"code": 901, "data": "[Error] Unknown OCR task type."}
+                    except Exception as e:
+                        r = {"code": 902, "data": f"[Error] Worker OCR failed: {e}"}
+                    item["result"] = r
+                    out_list.append(item)
+                return out_list
+
+            return _run_tasks
+
+        def _worker_loop(worker_api):
+            local_doc = None
+            try:
+                local_doc = fitz.open(doc_path)
+                if local_doc.is_encrypted and not local_doc.authenticate(doc_password):
+                    raise RuntimeError("工作线程打开加密文档失败。")
+                local_tbpu = []
+                if "tbpu.parser" in argd:
+                    local_tbpu.append(getParser(argd["tbpu.parser"]))
+                ocr_runner = _make_ocr_runner(worker_api)
+
+                while not stop_event.is_set():
+                    try:
+                        item = task_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if item is None:
+                        break
+                    idx, pno = item
+                    if stop_event.is_set():
+                        break
+                    t1 = time.time()
+                    try:
+                        res = self._process_page(
+                            local_doc,
+                            msnInfo,
+                            pno,
+                            ocr_runner=ocr_runner,
+                            tbpu_list=local_tbpu,
+                            cancel_event=stop_event,
+                            apply_throttle=False,
+                        )
+                    except Exception as e:
+                        logger.error(f"多进程文档识别异常。P{pno}: {e}", exc_info=True)
+                        res = {"code": 102, "data": f"[Error] Doc P{pno}\n{e}"}
+                    t2 = time.time()
+                    if isinstance(res, dict):
+                        res["time"] = t2 - t1
+                        res["timestamp"] = t2
+                    result_queue.put((idx, pno, res))
+            except Exception as e:
+                logger.error(f"多进程文档工作线程初始化失败：{e}", exc_info=True)
+            finally:
+                if local_doc is not None:
+                    try:
+                        local_doc.close()
+                    except Exception:
+                        pass
+                with active_lock:
+                    active_workers[0] -= 1
+
+        threads = []
+        completed = {}
+        next_submit = 0
+        next_flush = 0
+        max_inflight = worker_count * 2
+        interrupted_flag = False
+        try:
+            for w_api in pool.workers:
+                t = threading.Thread(target=_worker_loop, args=(w_api,), daemon=True)
+                t.start()
+                threads.append(t)
+
+            while next_flush < total:
+                if _is_interrupted():
+                    interrupted_flag = True
+                    stop_event.set()
+                    break
+
+                while (
+                    next_submit < total
+                    and (next_submit - next_flush) < max_inflight
+                    and not stop_event.is_set()
+                ):
+                    if _is_interrupted():
+                        interrupted_flag = True
+                        stop_event.set()
+                        break
+                    pno = pending_pages[next_submit]
+                    msnInfo["onReady"](msnInfo, pno)
+                    task_queue.put((next_submit, pno))
+                    next_submit += 1
+
+                if stop_event.is_set():
+                    interrupted_flag = True
+                    break
+
+                try:
+                    idx, pno, res = result_queue.get(timeout=0.1)
+                    completed[idx] = (pno, res)
+                except queue.Empty:
+                    with active_lock:
+                        alive = active_workers[0]
+                    if alive == 0 and result_queue.empty():
+                        break
+                    continue
+
+                # 将已就绪结果一并收齐
+                while True:
+                    try:
+                        idx, pno, res = result_queue.get_nowait()
+                        completed[idx] = (pno, res)
+                    except queue.Empty:
+                        break
+
+                # 严格按页码顺序回调上报并弹出已完成的页
+                while next_flush in completed:
+                    done_pno, done_res = completed.pop(next_flush)
+                    self._msnMutex.lock()
+                    if msnInfo["state"] == "stop" or dictKey not in self._msnInfoDict:
+                        self._msnMutex.unlock()
+                        interrupted_flag = True
+                        stop_event.set()
+                        break
+                    if len(msnList) > 0:
+                        msnList.pop(0)
+                    self._msnMutex.unlock()
+                    msnInfo["onGet"](msnInfo, done_pno, done_res)
+                    next_flush += 1
+        finally:
+            stop_event.set()
+            for _ in range(len(threads)):
+                task_queue.put(None)
+            # 若为用户暂停/停止，主动结束工作子进程以立刻解除管道阻塞
+            if interrupted_flag:
+                pool.close()
+            for t in threads:
+                t.join(timeout=10.0)
+            pool.close()
+
+        return True
 
     # 获取一个文档的信息，如页数
     def getDocInfo(self, path):

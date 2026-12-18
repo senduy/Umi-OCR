@@ -9,9 +9,13 @@
 """
 
 import os
+import queue
+import threading
+import time
 
 from umi_log import logger
 from .mission import Mission
+from .ocr_pool import compute_auto_workers, OcrWorkerPool
 from ..ocr.tbpu import getParser, IgnoreArea
 from ..ocr.api import getApiOcr, getLocalOptions
 from ..utils.utils import argdIntConvert
@@ -35,6 +39,7 @@ class __MissionOcrClass(Mission):
         super().__init__()
         self._apiKey = ""  # 当前api类型
         self._api = None  # 当前引擎api对象
+        self._apiGlobalInfo = {}  # 当前引擎全局配置（用于多进程派生独立实例）
 
     # ========================= 【重载】 =========================
 
@@ -79,14 +84,24 @@ class __MissionOcrClass(Mission):
         else:
             return ""  # 更新成功 TODO: continue
 
-    def msnTask(self, msnInfo, msn):  # 执行msn
+    def _build_tbpu_list(self, argd):
+        tbpu_list = []
+        if "tbpu.ignoreArea" in argd:
+            iArea = argd["tbpu.ignoreArea"]
+            if isinstance(iArea, list) and len(iArea) > 0:
+                tbpu_list.append(IgnoreArea(iArea))
+        if "tbpu.parser" in argd:
+            tbpu_list.append(getParser(argd["tbpu.parser"]))
+        return tbpu_list
+
+    def _run_with_api(self, api, tbpu_list, msn):
         if "path" in msn:
-            res = self._api.runPath(msn["path"])
+            res = api.runPath(msn["path"])
             res["path"] = msn["path"]  # 结果字典中补充参数
         elif "bytes" in msn:
-            res = self._api.runBytes(msn["bytes"])
+            res = api.runBytes(msn["bytes"])
         elif "base64" in msn:
-            res = self._api.runBase64(msn["base64"])
+            res = api.runBase64(msn["base64"])
         else:
             res = {
                 "code": 901,
@@ -103,8 +118,8 @@ class __MissionOcrClass(Mission):
                 score /= num
             res["score"] = score
             # 执行 tbpu
-            if msnInfo["tbpu"]:
-                for tbpu in msnInfo["tbpu"]:
+            if tbpu_list:
+                for tbpu in tbpu_list:
                     res["data"] = tbpu.run(res["data"])
                     # 如果忽略区域等处理将所有文本删除，则结束tbpu
                     if not res["data"]:
@@ -112,6 +127,183 @@ class __MissionOcrClass(Mission):
                         res["data"] = ""
                         break
         return res
+
+    def msnTask(self, msnInfo, msn):  # 执行msn
+        return self._run_with_api(self._api, msnInfo["tbpu"], msn)
+
+    def msnRunBatch(self, dictKey, msnInfo, msnList):
+        argd = msnInfo.get("argd", {})
+        if not bool(argd.get("mission.autoMultiProcess", False)):
+            return False
+        self._msnMutex.lock()
+        pending_items = list(msnList)
+        self._msnMutex.unlock()
+        total = len(pending_items)
+        if total <= 1:
+            return False
+
+        plan = compute_auto_workers(total)
+        if plan["workers"] <= 1:
+            return False
+
+        pool = OcrWorkerPool(
+            plan["workers"],
+            self.createWorkerApi,
+            argd,
+            plan["threads_per_worker"],
+        )
+        worker_count = pool.start()
+        if worker_count < 2:
+            logger.warning("批量图片自动多进程未能启动足够工作进程，自动回退至单进程模式。")
+            return False
+
+        logger.info(
+            f"批量图片已启用自动多进程：物理核心={plan['phy_cores']}，"
+            f"可用内存={plan['avail_mb']}MB，进程数={worker_count}，"
+            f"单进程线程={plan['threads_per_worker']}，任务数={total}"
+        )
+
+        task_queue = queue.Queue()
+        result_queue = queue.Queue()
+        stop_event = threading.Event()
+        active_lock = threading.Lock()
+        active_workers = [worker_count]
+
+        def _is_interrupted():
+            self._msnMutex.lock()
+            interrupted = (
+                msnInfo["state"] == "stop" or dictKey not in self._msnInfoDict
+            )
+            self._msnMutex.unlock()
+            return interrupted
+
+        def _worker_loop(worker_api):
+            try:
+                tbpu_list = self._build_tbpu_list(argd)
+                while not stop_event.is_set():
+                    try:
+                        item = task_queue.get(timeout=0.1)
+                    except queue.Empty:
+                        continue
+                    if item is None:
+                        break
+                    idx, msn = item
+                    if stop_event.is_set():
+                        break
+                    t1 = time.time()
+                    try:
+                        res = self._run_with_api(worker_api, tbpu_list, msn)
+                    except Exception as e:
+                        logger.error(f"多进程图片OCR异常（idx={idx}）：{e}", exc_info=True)
+                        res = {"code": 902, "data": f"[Error] Worker failed: {e}"}
+                        if "path" in msn:
+                            res["path"] = msn["path"]
+                    t2 = time.time()
+                    if isinstance(res, dict):
+                        res["time"] = t2 - t1
+                        res["timestamp"] = t2
+                    result_queue.put((idx, msn, res))
+            finally:
+                with active_lock:
+                    active_workers[0] -= 1
+
+        threads = []
+        completed = {}
+        next_submit = 0
+        next_flush = 0
+        max_inflight = worker_count * 2
+        try:
+            for w_api in pool.workers:
+                t = threading.Thread(target=_worker_loop, args=(w_api,), daemon=True)
+                t.start()
+                threads.append(t)
+
+            while next_flush < total:
+                if _is_interrupted():
+                    stop_event.set()
+                    break
+
+                while (
+                    next_submit < total
+                    and (next_submit - next_flush) < max_inflight
+                    and not stop_event.is_set()
+                ):
+                    if _is_interrupted():
+                        stop_event.set()
+                        break
+                    msn = pending_items[next_submit]
+                    msnInfo["onReady"](msnInfo, msn)
+                    task_queue.put((next_submit, msn))
+                    next_submit += 1
+
+                if stop_event.is_set():
+                    break
+
+                try:
+                    idx, msn, res = result_queue.get(timeout=0.1)
+                    completed[idx] = (msn, res)
+                except queue.Empty:
+                    with active_lock:
+                        alive = active_workers[0]
+                    if alive == 0 and result_queue.empty():
+                        break
+                    continue
+
+                # 将已就绪结果一并收齐，避免队列积压
+                while True:
+                    try:
+                        idx, msn, res = result_queue.get_nowait()
+                        completed[idx] = (msn, res)
+                    except queue.Empty:
+                        break
+
+                # 严格按原始顺序上报并弹出已完成的任务
+                while next_flush in completed:
+                    done_msn, done_res = completed.pop(next_flush)
+                    self._msnMutex.lock()
+                    if msnInfo["state"] == "stop" or dictKey not in self._msnInfoDict:
+                        self._msnMutex.unlock()
+                        stop_event.set()
+                        break
+                    if len(msnList) > 0:
+                        msnList.pop(0)
+                    self._msnMutex.unlock()
+                    msnInfo["onGet"](msnInfo, done_msn, done_res)
+                    next_flush += 1
+        finally:
+            stop_event.set()
+            for _ in range(len(threads)):
+                task_queue.put(None)
+            for t in threads:
+                t.join(timeout=10.0)
+            pool.close()
+
+        return True
+
+    def createWorkerApi(self, ocrArgd, threads_per_worker=None):
+        """派生一个独立的 OCR 引擎实例（供自动多进程池使用）。"""
+        if not self._apiKey:
+            return "[Error] MissionOCR: apiKey is empty."
+        globalInfo = dict(self._apiGlobalInfo)
+        if threads_per_worker is not None:
+            tpw = max(1, int(threads_per_worker))
+            if "numThread" in globalInfo:
+                globalInfo["numThread"] = tpw
+            if "cpu_threads" in globalInfo:
+                globalInfo["cpu_threads"] = tpw
+        api = getApiOcr(self._apiKey, globalInfo)
+        if isinstance(api, str):
+            return api
+        startInfo = self._dictShortKey(ocrArgd)
+        argdIntConvert(startInfo)
+        msg = api.start(startInfo)
+        if msg.startswith("[Error]"):
+            try:
+                api.stop()
+            except Exception:
+                pass
+            return msg
+        return api
 
     # ========================= 【qml接口】 =========================
 
@@ -138,6 +330,7 @@ class __MissionOcrClass(Mission):
         # 成功
         else:
             self._api = res
+            self._apiGlobalInfo = dict(info)
             return "[Success]"
 
     # 将字典中配置项的长key转为短key

@@ -88,6 +88,11 @@ def get_doc_options():
         "toolTip": "纯离线 CPU 启用自适应空白分块、低对比度扫描件增强及低置信度行二次复核。",
         "default": True,
     }
+    opts["doc.autoMultiProcess"] = {
+        "title": "自动多进程加速",
+        "toolTip": "默认关闭（单进程）；设为 true 后根据 CPU 物理核心数与可用内存自动启动多进程并发识别，并严格按原页码顺序输出。",
+        "default": False,
+    }
     opts["doc.removeRedSeal"] = {
         "title": "去除红色印章干扰",
         "toolTip": "纯离线 CPU 通道分离去除红色公章/水印。",

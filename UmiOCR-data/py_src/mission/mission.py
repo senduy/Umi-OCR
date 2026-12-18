@@ -230,6 +230,29 @@ class Mission:
                 msnInfo["state"] = "running"
                 msnInfo["onStart"](msnInfo)
 
+            # 5.5 可选批量并发执行（返回 True 表示本次已由子类处理，包括完成/暂停/停止）
+            if self.msnRunBatch(dictKey, msnInfo, msnList):
+                self._msnMutex.lock()
+                isStop = msnInfo["state"] == "stop"
+                isPaused = dictKey not in self._msnInfoDict
+                isDone = len(msnList) == 0
+                if isStop:
+                    self._msnDictDel(dictKey)
+                    self._msnMutex.unlock()
+                    msnInfo["onEnd"](msnInfo, "[Warning] Task stop.")
+                    continue
+                if isPaused:
+                    self._msnMutex.unlock()
+                    continue
+                if isDone:
+                    self._msnDictDel(dictKey)
+                    self._msnMutex.unlock()
+                    msnInfo["onEnd"](msnInfo, "[Success]")
+                    dictIndex -= 1  # 字典下标回退1位，下次执行正确的下一项
+                    continue
+                self._msnMutex.unlock()
+                continue
+
             # 6. 执行任务，并记录时间
             msn = msnList[0]
             msnInfo["onReady"](msnInfo, msn)
@@ -293,6 +316,9 @@ class Mission:
         """
         # return "[Error] No overloaded msnPreTask. \n【异常】未重载msnPreTask。"
         return ""
+
+    def msnRunBatch(self, dictKey, msnInfo, msnList):  # 可选批量并发执行钩子
+        return False
 
     def msnTask(self, msnInfo, msn):  # 执行任务msn，返回结果字典。
         logger.debug("mission 未重载 msnTask")
