@@ -61,13 +61,15 @@ class BatchDOC(Page):
         MissionDOC.resumeMissionList(self._msnID)
 
     # 异步测试 VLM 地址自动识别与连通性（避免阻塞 UI 线程）
-    def testVlmConnection(self, url, apiKey="", model="", timeout=15):
+    def testVlmConnection(self, url, apiKey="", model="", timeout=15, localOnly=True):
         def _run():
             try:
                 from ..ocr.vlm_client import test_vlm_connection
 
                 t = min(max(int(timeout or 15), 5), 30)
-                res = test_vlm_connection(url, apiKey, model, timeout=t)
+                res = test_vlm_connection(
+                    url, apiKey, model, timeout=t, local_only=bool(localOnly)
+                )
             except Exception as e:
                 res = {
                     "ok": False,

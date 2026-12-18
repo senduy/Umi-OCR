@@ -9,6 +9,7 @@ Configs {
     category_: "BatchPDF"
     signal clickIgnoreArea() // 打开忽略区域
     signal clickTestVlm() // 检测 VLM 地址识别与连通性
+    signal clickApplyGovPreset() // 一键套用政务公文防泄密预设
 
     configDict: {
         // OCR参数
@@ -43,6 +44,18 @@ Configs {
             "title": qsTr("文档处理"),
             "type": "group",
 
+            "govPresetBtn": {
+                "title": qsTr("快捷预设"),
+                "toolTip": qsTr("一步开启：300 DPI + 离线高精度 + 去红章 + 清理旧隐藏层 + 公文六角括号纠偏 + 双层PDF + VLM本机防泄密锁定。"),
+                "btnsList": [
+                    {
+                        "text": qsTr("一键套用：政务公文防泄密"),
+                        "onClicked": clickApplyGovPreset,
+                        "textColorKey": "specialTextColor",
+                        "bgColorKey": "specialBgColor",
+                    },
+                ],
+            },
             "extractionMode": {
                 "title": qsTr("内容提取模式"),
                 "toolTip": qsTr("若一页文档既存在图片又存在文本，如何进行处理"),
@@ -80,6 +93,11 @@ Configs {
                 "default": true,
                 "toolTip": qsTr("生成双层 PDF 前自动清除原文档中已有的劣质隐形 OCR 层（保留可见文字和图片），避免双层叠字乱码。"),
             },
+            "govPostFix": {
+                "title": qsTr("公文格式自动纠偏"),
+                "default": true,
+                "toolTip": qsTr("纯离线保守正则修正：自动修复发文字号年份错配六角括号（如 〔2026】→〔2026〕），不篡改正文内容。"),
+            },
             "vlmEnable": {
                 "title": qsTr("启用 VLM 视觉模型增强"),
                 "default": false,
@@ -103,11 +121,33 @@ Configs {
                     "placeholder": qsTr("可留空（本地服务无需填写）"),
                     "toolTip": qsTr("可选参数。本地 Ollama / vLLM / LM Studio 等无需鉴权时直接留空即可。"),
                 },
+                "localOnly": {
+                    "title": qsTr("仅允许本机地址（防泄密）"),
+                    "default": true,
+                    "toolTip": qsTr("严格锁定仅允许 127.0.0.1 / localhost / ::1，并强制绕过系统代理，防止涉密文件外发。如需调用外部API请手动取消勾选。"),
+                },
                 "model": {
                     "title": qsTr("模型名称"),
                     "default": "",
-                    "placeholder": qsTr("如 qwen2.5vl / gpt-4o-mini"),
-                    "toolTip": qsTr("填写目标服务可用的视觉多模态模型 ID（例如 qwen2.5vl:7b、gpt-4o-mini、doubao-1-5-vision-pro）。"),
+                    "placeholder": qsTr("如 glm-ocr / qwen3-vl:2b"),
+                    "toolTip": qsTr("填写目标服务可用的视觉多模态模型 ID（本机推荐极轻量 glm-ocr 或 qwen3-vl:2b）。"),
+                },
+                "promptScene": {
+                    "title": qsTr("提示词场景"),
+                    "default": "gov",
+                    "toolTip": qsTr("针对专职小模型（如 glm-ocr）会自动适配最简指令，针对通用视觉模型则启用对应场景高精度提示词。"),
+                    "optionsList": [
+                        ["gov", qsTr("政务公文（忠实原件/发文字号/去红章）")],
+                        ["general", qsTr("通用文档")],
+                        ["custom", qsTr("自定义提示词")],
+                    ],
+                },
+                "customPrompt": {
+                    "title": qsTr("自定义提示词"),
+                    "default": "",
+                    "placeholder": qsTr("输入自定义 OCR 提示词"),
+                    "visibleWhen": {"key": "doc.vlm.promptScene", "value": "custom"},
+                    "toolTip": qsTr("仅在“自定义提示词”场景下生效。"),
                 },
                 "mode": {
                     "title": qsTr("增强策略"),

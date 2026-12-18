@@ -10,33 +10,62 @@
 # 5. 纯离线二阶段复核（对低置信度疑难行裁剪高清白边拉正重识）
 
 import math
+import re
 from io import BytesIO
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
 from umi_log import logger
 
+# 公文发文字号年份六角括号保守修复规则（零臆造，仅修正明显错配括号）
+_GOV_YEAR_BRACKET_RIGHT_RE = re.compile(r"〔\s*(\d{4})\s*[】\]）\)〕]")
+_GOV_YEAR_BRACKET_LEFT_RE = re.compile(r"[【\[（\(]\s*(\d{4})\s*〕")
+
 
 def remove_red_seal_rgb(img):
     """
-    纯 Pillow C 速红章去除：
-    红章像素特征为 R 高而 G/B 低，黑字三通道均低。
-    将红度显著超过阈值区域的像素替换为提亮后的 R 通道灰度，
-    既消除红色印章干扰，又完整保留印章下方的黑色印刷/手写文字。
+    纯 Pillow C 速红章去除（兼顾红头公文标题保留与压章黑字恢复）：
+    - 红章像素（R 显著高于 G/B）转为 R 通道灰度并温和提亮（alpha/印泥变浅至接近纸白，
+      黑字与深色叠加笔画保持深黑）。
+    - 若使用红通道，纯黑字 (15,15,15) 不受影响、红色实心印泥 (220,30,30) 被彻底漂白，
+      且实心红章外框与纯红头标题也可用“保留上部红头大字”或温和压章处理：
+      当红章像素位于页面上部 18%（红头公文标题区）时转为深灰保留标题可读性；
+      页面下部 82%（正文/落款印章区）按 R 通道漂白以彻底清除红章遮挡。
     """
     rgb = img.convert("RGB")
     r, g, b = rgb.split()
     max_gb = ImageChops.lighter(g, b)
     redness = ImageChops.subtract(r, max_gb)
-    # 红度 > 32 判定为红章区域
     mask = redness.point(lambda v: 255 if v > 32 else 0)
-    # 检查是否存在足够多的红章像素，避免对无红章页面做无谓合成
     bbox = mask.getbbox()
     if not bbox:
         return rgb
-    # 提亮 R 通道（把红章底色推向纸张白色，黑字保持深黑）
+
+    h = rgb.height
+    header_y = int(h * 0.22)
     r_clean = r.point(lambda v: min(255, int(v * 1.12 + 16)))
     clean_rgb = Image.merge("RGB", (r_clean, r_clean, r_clean))
-    return Image.composite(clean_rgb, rgb, mask)
+    body_result = Image.composite(clean_rgb, rgb, mask)
+
+    # 上部红头区（仅针对顶部大面积红字标题区域）将红度像素转为高对比灰度保留标题文字
+    if bbox[1] < header_y and h >= 200:
+        header_box = (0, 0, rgb.width, header_y)
+        h_rgb = rgb.crop(header_box)
+        h_r, h_g, h_b = h_rgb.split()
+        h_max_gb = ImageChops.lighter(h_g, h_b)
+        h_redness = ImageChops.subtract(h_r, h_max_gb)
+        h_mask = h_redness.point(lambda v: 255 if v > 32 else 0)
+        # 仅在红头区像素占比适中（像标题文字而非大印章）时保留为深灰
+        h_min_gb = ImageChops.darker(h_g, h_b)
+        h_dark_red = h_min_gb.point(lambda v: 255 if v < 95 else 0)
+        keep_mask = ImageChops.darker(h_mask, h_dark_red)
+        if keep_mask.getbbox():
+            gray_keep = h_g.point(lambda v: min(255, int(v * 0.85)))
+            keep_rgb = Image.merge("RGB", (gray_keep, gray_keep, gray_keep))
+            body_header = body_result.crop(header_box)
+            blended_header = Image.composite(keep_rgb, body_header, keep_mask)
+            body_result.paste(blended_header, header_box)
+
+    return body_result
 
 
 def auto_enhance_scan_rgb(img):
@@ -601,6 +630,39 @@ def apply_offline_pass2_results(tbs, crop_indices, ocr_results):
             improved += 1
     if improved:
         logger.debug(f"离线 CPU 二阶段高清复核改善 {improved}/{len(crop_indices)} 行。")
+    return tbs
+
+
+def fix_gov_doc_text(text):
+    """
+    政务公文保守格式纠偏（零幻觉，仅修正确定的六角括号错配）：
+    例如：某政办发〔2026】88号 -> 某政办发〔2026〕88号
+          国办发【2026〕12号 -> 国办发〔2026〕12号
+    """
+    if not text or not isinstance(text, str):
+        return text
+    fixed = _GOV_YEAR_BRACKET_RIGHT_RE.sub(r"〔\1〕", text)
+    fixed = _GOV_YEAR_BRACKET_LEFT_RE.sub(r"〔\1〕", fixed)
+    return fixed
+
+
+def apply_gov_doc_post_fix(tbs):
+    """对 OCR 识别文本块执行保守公文格式纠偏（不改动原 PDF 内嵌文本）。"""
+    if not tbs:
+        return tbs
+    changed = 0
+    for tb in tbs:
+        if tb.get("from") != "ocr":
+            continue
+        orig = tb.get("text", "")
+        if not orig:
+            continue
+        fixed = fix_gov_doc_text(orig)
+        if fixed != orig:
+            tb["text"] = fixed
+            changed += 1
+    if changed:
+        logger.debug(f"公文格式保守纠偏已修正 {changed} 行。")
     return tbs
 
 

@@ -113,14 +113,32 @@ TabPage {
         ctrlPanel.stopFinished()
     }
 
+    // 一键套用政务公文防泄密预设（步骤最少，默认纯离线本机闭环）
+    function applyGovPreset() {
+        configsComp.setValue("doc.extractionMode", "fullPage", true, true)
+        configsComp.setValue("doc.dpi", 300, true, true)
+        configsComp.setValue("doc.highAccOffline", true, true, true)
+        configsComp.setValue("doc.removeRedSeal", true, true, true)
+        configsComp.setValue("doc.stripOldOcrText", true, true, true)
+        configsComp.setValue("doc.govPostFix", true, true, true)
+        configsComp.setValue("doc.vlm.localOnly", true, true, true)
+        configsComp.setValue("doc.vlm.promptScene", "gov", true, true)
+        configsComp.setValue("mission.filesType.pdfLayered", true, true, true)
+        qmlapp.popup.simple(
+            qsTr("已套用政务公文防泄密模式"),
+            qsTr("300 DPI + 去红章 + 公文纠偏 + 双层PDF + 本机防外泄，拖入PDF即可开始")
+        )
+    }
+
     // 测试 VLM 地址自动识别与连通性
     function testVlm() {
         const url = configsComp.getValue("doc.vlm.url")
         const apiKey = configsComp.getValue("doc.vlm.apiKey")
         const model = configsComp.getValue("doc.vlm.model")
         const timeout = configsComp.getValue("doc.vlm.timeout")
+        const localOnly = configsComp.getValue("doc.vlm.localOnly")
         qmlapp.popup.simple(qsTr("正在检测 VLM 接口..."), url ? url : qsTr("未填写地址"))
-        tabPage.callPy("testVlmConnection", url, apiKey, model, timeout)
+        tabPage.callPy("testVlmConnection", url, apiKey, model, timeout, localOnly)
     }
 
     // 接收 VLM 连通性测试结果
@@ -216,6 +234,7 @@ TabPage {
     // 配置
     configsComp: BatchDOCConfigs {
         onClickTestVlm: tabPage.testVlm()
+        onClickApplyGovPreset: tabPage.applyGovPreset()
     }
 
     // 主区域：可切换双栏面板

@@ -29,11 +29,35 @@ from PIL import Image
 
 from umi_log import logger
 
+# 判断本机回环地址（用于防泄密严格校验与绕过系统代理）
+_LOOPBACK_HOST_RE = re.compile(
+    r"^(localhost|127(?:\.\d{1,3}){3}|::1|\[::1\])$",
+    re.IGNORECASE,
+)
+
 # 判断本地主机名/内网IP（未填协议头时默认补 http://，外网域名默认补 https://）
 _LOCAL_HOST_RE = re.compile(
     r"^(localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[::1\]|::1|"
     r"10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|"
     r"172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})(?::\d+)?$",
+    re.IGNORECASE,
+)
+
+# 专职小型 OCR 模型关键词（使用极简指令效果最佳、抗幻觉更强）
+_DEDICATED_OCR_MODELS = (
+    "glm-ocr",
+    "deepseek-ocr",
+    "lightonocr",
+    "paddleocr-vl",
+    "got-ocr",
+    "dots.ocr",
+    "olmocr",
+)
+
+# VLM 输出中偶发的提示词回显前缀（清洗时剥离，防止污染透明文字层）
+_ECHO_PREFIX_RE = re.compile(
+    r"^(?:text\s*recognition|transcribed\s*text|ocr\s*result|"
+    r"识别结果|转录结果|提取文本|文字内容|原文|文本)\s*[:：]\s*",
     re.IGNORECASE,
 )
 
@@ -72,6 +96,84 @@ _REFUSAL_PREFIXES = (
 )
 
 
+def is_loopback_host(hostname):
+    """严格判断主机名是否为本机回环地址（localhost / 127.x.x.x / ::1）。"""
+    if not hostname:
+        return False
+    h = hostname.strip().lower().rstrip(".")
+    return bool(_LOOPBACK_HOST_RE.match(h))
+
+
+def _is_dedicated_ocr_model(model_name):
+    """判断是否为专职轻量 OCR 视觉模型（如 glm-ocr、deepseek-ocr 等）。"""
+    m = (model_name or "").strip().lower()
+    return any(tok in m for tok in _DEDICATED_OCR_MODELS)
+
+
+def build_line_prompt(model, scene="gov", custom_prompt=""):
+    """根据模型类型与业务场景生成最优单行 OCR 提示词。"""
+    if scene == "custom" and (custom_prompt or "").strip():
+        return custom_prompt.strip()
+
+    # 专职 OCR 小模型优先使用其训练对齐的极简提示词，显著减少幻觉与多余解释
+    if _is_dedicated_ocr_model(model):
+        if "glm-ocr" in (model or "").strip().lower():
+            return "Text Recognition:"
+        return "Transcribe the exact text in this image verbatim. Output only the text."
+
+    if scene == "gov":
+        return (
+            "你是精确的中文政务公文OCR转录引擎。请逐字忠实转录图片中的文本。\n"
+            "要求：\n"
+            "1. 严格忠实原件，严禁润色、扩写、猜测或擅自改写任何词语。\n"
+            "2. 重点核对：六角括号〔〕、发文字号、条文序号、日期、金额符号¥、小数点、百分比、统一社会信用代码、机构/人名/地名。\n"
+            "3. 如文字被红色印章覆盖，忽略红章并仅转录下方黑色文字。\n"
+            "4. 仅输出转录后的纯文本本身，不要添加引号、解释、前缀或Markdown。"
+        )
+
+    return (
+        "You are a precise OCR transcription engine. "
+        "Transcribe the exact text in this cropped image line verbatim. "
+        "Preserve the original language, punctuation, symbols, and spaces. "
+        "Output ONLY the transcribed text itself with no explanation, no quotes, and no markdown."
+    )
+
+
+def build_proofread_prompt(indexed_lines, scene="gov", custom_prompt=""):
+    """根据业务场景生成整页上下文校对提示词（严格 1 对 1 行号映射，只输出改动项 JSON）。"""
+    joined = "\n".join(indexed_lines)
+    if scene == "gov":
+        return (
+            "你是严谨的中文政务公文OCR校对助手。请对照所附页面原图，核对下列编号文本行。\n"
+            "重点检查：错别字与形近字、六角括号〔〕与发文字号、条文序号、日期与数字、"
+            "金额符号¥与小数点/百分比、统一社会信用代码、机构名称及被红章遮挡的黑字。\n"
+            "严格规则：\n"
+            "1. 严格忠实原件图像，严禁润色、增删语义或臆造缺失内容。\n"
+            "2. 严禁合并或拆分行，必须保持行号 1 对 1 对应。\n"
+            "3. 仅返回有明确错误需要修正的行的 JSON 对象，格式如 {\"2\": \"修正后文本\"}。\n"
+            "4. 若全部无误，仅返回 {}。不要输出任何解释或Markdown。\n\n"
+            "待校对行：\n" + joined
+        )
+
+    extra = ""
+    if scene == "custom" and (custom_prompt or "").strip():
+        extra = "\nAdditional instructions: " + custom_prompt.strip() + "\n"
+
+    return (
+        "You are proofreading OCR results against the attached page image for a searchable PDF.\n"
+        "Below are numbered OCR text lines detected on this page.\n"
+        "Compare each line carefully with the page image. Fix OCR typos, misread characters, "
+        "wrong punctuation, or missing/extra characters ONLY when clearly wrong in the image."
+        + extra
+        + "\nCRITICAL RULES:\n"
+        "1. Do NOT merge or split lines; keep exact 1-to-1 line correspondence.\n"
+        "2. Return ONLY a valid JSON object mapping changed line numbers (as strings) to corrected text, "
+        "e.g. {\"2\": \"corrected line\", \"7\": \"another fix\"}.\n"
+        "3. If all lines are already accurate, return {}.\n\n"
+        "OCR lines:\n" + joined
+    )
+
+
 def resolve_vlm_url(raw_url):
     """
     自动识别用户填入的是 Base URL 还是完整 Endpoint URL。
@@ -83,6 +185,8 @@ def resolve_vlm_url(raw_url):
         "kind": str,           # "full" | "base_versioned" | "base_root" | "forced_exact"
         "kind_label": str,     # 便于 UI 提示的中文说明
         "protocol": str,       # "openai_chat" | "openai_responses" | "ollama_chat" | ...
+        "host": str,           # 解析出的主机名
+        "is_local": bool,      # 是否严格为本机回环地址（localhost / 127.x.x.x / ::1）
     }
     """
     if not raw_url or not isinstance(raw_url, str):
@@ -110,12 +214,25 @@ def resolve_vlm_url(raw_url):
 
     path = parsed.path or ""
     clean_path = path.rstrip("/")
+    hostname = parsed.hostname or ""
+    is_local = is_loopback_host(hostname)
 
     # 辅助构造同源 URL
     def _build(new_path):
         return urllib.parse.urlunsplit(
             (parsed.scheme, parsed.netloc, new_path, parsed.query, "")
         )
+
+    def _pack(endpoint, models_url, kind, kind_label, protocol):
+        return {
+            "endpoint": endpoint,
+            "models_url": models_url,
+            "kind": kind,
+            "kind_label": kind_label,
+            "protocol": protocol,
+            "host": hostname,
+            "is_local": is_local,
+        }
 
     # 1. 强制原样地址
     if forced_exact:
@@ -124,13 +241,7 @@ def resolve_vlm_url(raw_url):
             if pat.search(clean_path):
                 protocol = proto
                 break
-        return {
-            "endpoint": _build(clean_path or "/"),
-            "models_url": "",
-            "kind": "forced_exact",
-            "kind_label": "完整地址（原样保留）",
-            "protocol": protocol,
-        }
+        return _pack(_build(clean_path or "/"), "", "forced_exact", "完整地址（原样保留）", protocol)
 
     # 2. 检查是否已经是完整 Endpoint URL
     for pat, proto in _FULL_PATH_PATTERNS:
@@ -144,44 +255,38 @@ def resolve_vlm_url(raw_url):
                 models_url = _build(base_p + "/models")
             elif proto in ("ollama_chat", "ollama_generate"):
                 models_url = _build("/api/tags")
-            return {
-                "endpoint": _build(clean_path),
-                "models_url": models_url,
-                "kind": "full",
-                "kind_label": "完整接口地址（直接使用）",
-                "protocol": proto,
-            }
+            return _pack(_build(clean_path), models_url, "full", "完整接口地址（直接使用）", proto)
 
     # 3. 路径末尾为 /chat（少打了 /completions）
     if re.search(r"/chat$", clean_path, re.IGNORECASE):
         base_p = re.sub(r"/chat$", "", clean_path, flags=re.IGNORECASE)
-        return {
-            "endpoint": _build(clean_path + "/completions"),
-            "models_url": _build(base_p + "/models"),
-            "kind": "base_versioned",
-            "kind_label": "Base URL（自动补全 /completions）",
-            "protocol": "openai_chat",
-        }
+        return _pack(
+            _build(clean_path + "/completions"),
+            _build(base_p + "/models"),
+            "base_versioned",
+            "Base URL（自动补全 /completions）",
+            "openai_chat",
+        )
 
     # 4. 路径末尾带版本号或兼容段（如 /v1, /api/v3, /compatible-mode/v1, /v1beta/openai）
     if _VERSIONED_BASE_RE.search(clean_path):
-        return {
-            "endpoint": _build(clean_path + "/chat/completions"),
-            "models_url": _build(clean_path + "/models"),
-            "kind": "base_versioned",
-            "kind_label": "Base URL（自动补全 /chat/completions）",
-            "protocol": "openai_chat",
-        }
+        return _pack(
+            _build(clean_path + "/chat/completions"),
+            _build(clean_path + "/models"),
+            "base_versioned",
+            "Base URL（自动补全 /chat/completions）",
+            "openai_chat",
+        )
 
     # 5. 裸域名 / 根路径 / 无版本号前缀（如 http://127.0.0.1:11434 或 https://api.openai.com）
     base_prefix = clean_path
-    return {
-        "endpoint": _build(base_prefix + "/v1/chat/completions"),
-        "models_url": _build(base_prefix + "/v1/models"),
-        "kind": "base_root",
-        "kind_label": "根 Base URL（自动补全 /v1/chat/completions）",
-        "protocol": "openai_chat",
-    }
+    return _pack(
+        _build(base_prefix + "/v1/chat/completions"),
+        _build(base_prefix + "/v1/models"),
+        "base_root",
+        "根 Base URL（自动补全 /v1/chat/completions）",
+        "openai_chat",
+    )
 
 
 def _build_headers(api_key, protocol):
@@ -205,7 +310,7 @@ def _build_headers(api_key, protocol):
     return headers
 
 
-def _http_json_request(url, payload=None, headers=None, timeout=60, method=None):
+def _http_json_request(url, payload=None, headers=None, timeout=60, method=None, bypass_proxy=False):
     data = None
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -213,7 +318,16 @@ def _http_json_request(url, payload=None, headers=None, timeout=60, method=None)
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=req_method)
     ctx = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        # 本机回环请求强制绕过系统/VPN/Clash代理，防止涉密文档被代理拦截转发
+        if bypass_proxy:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}),
+                urllib.request.HTTPSHandler(context=ctx),
+            )
+            resp_ctx = opener.open(req, timeout=timeout)
+        else:
+            resp_ctx = urllib.request.urlopen(req, timeout=timeout, context=ctx)
+        with resp_ctx as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return resp.status, json.loads(raw) if raw.strip() else {}
     except urllib.error.HTTPError as e:
@@ -433,10 +547,22 @@ def _sanitize_line_output(vlm_text, orig_text):
     if not vlm_text:
         return None
     cleaned = vlm_text.strip()
-    # 去除 markdown 代码块或首尾包裹引号
+    # 去除 markdown 代码块
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    # 剥离模型偶发的提示词回显前缀（如 "Text Recognition:" / "识别结果："）
+    cleaned = _ECHO_PREFIX_RE.sub("", cleaned).strip()
+    # 仅当原识别文本不含外层成对引号时，剥离模型多余包裹的引号
+    orig_s = (orig_text or "").strip()
+    for lq, rq in (('"', '"'), ("'", "'"), ("“", "”")):
+        if (
+            len(cleaned) >= 2
+            and cleaned.startswith(lq)
+            and cleaned.endswith(rq)
+            and not (orig_s.startswith(lq) and orig_s.endswith(rq))
+        ):
+            cleaned = cleaned[1:-1].strip()
     # 合并多行输出为单行（单行裁剪图应为单行）
     lines = [ln.strip() for ln in cleaned.splitlines() if ln.strip()]
     if not lines:
@@ -455,9 +581,10 @@ def _sanitize_line_output(vlm_text, orig_text):
     return cleaned
 
 
-def test_vlm_connection(raw_url, api_key="", model="", timeout=15):
+def test_vlm_connection(raw_url, api_key="", model="", timeout=15, local_only=True):
     """
     用于 UI 一键检测 URL 自动识别结果及接口连通性。
+    默认 local_only=True 强制仅允许本机回环地址，防止涉密文件外泄。
     返回: {"ok": bool, "endpoint": str, "kind_label": str, "protocol": str, "models": list, "message": str}
     """
     try:
@@ -472,6 +599,20 @@ def test_vlm_connection(raw_url, api_key="", model="", timeout=15):
             "message": str(e),
         }
 
+    if local_only and not info["is_local"]:
+        return {
+            "ok": False,
+            "endpoint": info["endpoint"],
+            "kind_label": "安全拦截",
+            "protocol": info["protocol"],
+            "models": [],
+            "message": (
+                f"【防泄密安全拦截】已开启“仅允许本机地址”，禁止将文档发送到外部主机 [{info['host']}]。\n"
+                f"请改用本机地址（如 http://127.0.0.1:11434），"
+                f"或确认内容不涉密后手动取消勾选“仅允许本机地址（防泄密）”。"
+            ),
+        }
+
     headers = _build_headers(api_key, info["protocol"])
     models = []
 
@@ -479,7 +620,12 @@ def test_vlm_connection(raw_url, api_key="", model="", timeout=15):
     if info["models_url"]:
         try:
             _, data = _http_json_request(
-                info["models_url"], payload=None, headers=headers, timeout=timeout, method="GET"
+                info["models_url"],
+                payload=None,
+                headers=headers,
+                timeout=timeout,
+                method="GET",
+                bypass_proxy=info["is_local"],
             )
             if isinstance(data, dict):
                 if isinstance(data.get("data"), list):
@@ -548,16 +694,27 @@ class VlmRefiner:
         min_score=0.90,
         timeout=60,
         concurrency=4,
+        local_only=True,
+        prompt_scene="gov",
+        custom_prompt="",
     ):
         self.url_info = resolve_vlm_url(url)
+        self.local_only = bool(local_only)
+        if self.local_only and not self.url_info["is_local"]:
+            raise PermissionError(
+                f"【防泄密安全拦截】已开启“仅允许本机地址”，禁止将文档发送到外部主机 [{self.url_info['host']}]。"
+            )
         self.endpoint = self.url_info["endpoint"]
         self.protocol = self.url_info["protocol"]
+        self.is_local = self.url_info["is_local"]
         self.api_key = (api_key or "").strip()
         self.model = (model or "").strip()
         self.mode = mode or "lowScore"
         self.min_score = float(min_score)
         self.timeout = max(5, int(timeout))
         self.concurrency = max(1, min(16, int(concurrency)))
+        self.prompt_scene = (prompt_scene or "gov").strip()
+        self.custom_prompt = (custom_prompt or "").strip()
         self.headers = _build_headers(self.api_key, self.protocol)
 
     def _call_vision(self, prompt, img, max_tokens=512, fmt="PNG", max_side=None):
@@ -566,7 +723,12 @@ class VlmRefiner:
             self.model, prompt, img_b64, self.protocol, max_tokens=max_tokens, mime=mime
         )
         _, resp = _http_json_request(
-            self.endpoint, payload=payload, headers=self.headers, timeout=self.timeout, method="POST"
+            self.endpoint,
+            payload=payload,
+            headers=self.headers,
+            timeout=self.timeout,
+            method="POST",
+            bypass_proxy=self.is_local,
         )
         return _extract_response_text(resp, self.protocol)
 
@@ -607,12 +769,7 @@ class VlmRefiner:
         if not target_indices:
             return tbs
 
-        prompt = (
-            "You are a precise OCR transcription engine. "
-            "Transcribe the exact text in this cropped image line verbatim. "
-            "Preserve the original language, punctuation, symbols, and spaces. "
-            "Output ONLY the transcribed text itself with no explanation, no quotes, and no markdown."
-        )
+        prompt = build_line_prompt(self.model, scene=self.prompt_scene, custom_prompt=self.custom_prompt)
 
         def _worker(idx):
             tb = tbs[idx]
@@ -653,17 +810,8 @@ class VlmRefiner:
                 f"{local_i}: {tbs[idx].get('text', '')}"
                 for local_i, idx in enumerate(batch_indices)
             ]
-            prompt = (
-                "You are proofreading OCR results against the attached page image for a searchable PDF.\n"
-                "Below are numbered OCR text lines detected on this page.\n"
-                "Compare each line carefully with the page image. Fix OCR typos, misread characters, "
-                "wrong punctuation, or missing/extra characters ONLY when clearly wrong in the image.\n"
-                "CRITICAL RULES:\n"
-                "1. Do NOT merge or split lines; keep exact 1-to-1 line correspondence.\n"
-                "2. Return ONLY a valid JSON object mapping changed line numbers (as strings) to corrected text, "
-                "e.g. {\"2\": \"corrected line\", \"7\": \"another fix\"}.\n"
-                "3. If all lines are already accurate, return {}.\n\n"
-                "OCR lines:\n" + "\n".join(indexed_lines)
+            prompt = build_proofread_prompt(
+                indexed_lines, scene=self.prompt_scene, custom_prompt=self.custom_prompt
             )
             try:
                 raw_out = self._call_vision(

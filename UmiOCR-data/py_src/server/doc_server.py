@@ -98,10 +98,20 @@ def get_doc_options():
         "toolTip": "生成双层 PDF 前自动清除已有劣质隐形 OCR 文字层（保留可见文字和图片）。",
         "default": True,
     }
+    opts["doc.govPostFix"] = {
+        "title": "公文格式自动纠偏",
+        "toolTip": "纯离线保守正则修正发文字号年份错配六角括号（如 〔2026】→〔2026〕）。",
+        "default": True,
+    }
     opts["doc.vlmEnable"] = {
         "title": "启用 VLM 视觉模型增强",
         "toolTip": "默认关闭（纯离线 CPU）；设为 true 后使用配置的 VLM 视觉模型复核识别结果。",
         "default": False,
+    }
+    opts["doc.vlm.localOnly"] = {
+        "title": "仅允许本机地址（防泄密）",
+        "toolTip": "默认开启：严格锁定仅允许 127.0.0.1 / localhost / ::1，并绕过系统代理。",
+        "default": True,
     }
     opts["doc.vlm.url"] = {
         "title": "VLM 接口地址 (URL)",
@@ -115,7 +125,22 @@ def get_doc_options():
     }
     opts["doc.vlm.model"] = {
         "title": "VLM 模型名称",
-        "toolTip": "目标服务支持的视觉模型 ID。",
+        "toolTip": "目标服务支持的视觉模型 ID（推荐 glm-ocr / qwen3-vl:2b）。",
+        "default": "",
+    }
+    opts["doc.vlm.promptScene"] = {
+        "title": "VLM 提示词场景",
+        "toolTip": "gov（政务公文）/ general（通用文档）/ custom（自定义提示词）。",
+        "default": "gov",
+        "optionsList": [
+            ["gov", "政务公文（忠实原件/发文字号/去红章）"],
+            ["general", "通用文档"],
+            ["custom", "自定义提示词"],
+        ],
+    }
+    opts["doc.vlm.customPrompt"] = {
+        "title": "VLM 自定义提示词",
+        "toolTip": "仅在 doc.vlm.promptScene=custom 时生效。",
         "default": "",
     }
     opts["doc.vlm.mode"] = {

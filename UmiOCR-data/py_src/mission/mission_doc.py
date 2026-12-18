@@ -23,6 +23,7 @@ from ..ocr.doc_enhance import (
     deduplicate_tile_boxes,
     prepare_offline_pass2_crops,
     apply_offline_pass2_results,
+    apply_gov_doc_post_fix,
     pil_to_png_bytes,
 )
 
@@ -172,6 +173,9 @@ class _MissionDocClass(Mission):
                         min_score=float(argd.get("doc.vlm.minScore", 0.90) or 0.90),
                         timeout=int(argd.get("doc.vlm.timeout", 60) or 60),
                         concurrency=int(argd.get("doc.vlm.concurrency", 4) or 4),
+                        local_only=bool(argd.get("doc.vlm.localOnly", True)),
+                        prompt_scene=str(argd.get("doc.vlm.promptScene", "gov") or "gov"),
+                        custom_prompt=str(argd.get("doc.vlm.customPrompt", "") or ""),
                     )
                     logger.info(
                         f"已启用 VLM 视觉增强：{msnInfo['vlm'].url_info['kind_label']} -> {msnInfo['vlm'].endpoint}"
@@ -276,6 +280,7 @@ class _MissionDocClass(Mission):
         target_dpi = int(argd.get("doc.dpi", DefaultDpi) or DefaultDpi)
         high_acc_offline = bool(argd.get("doc.highAccOffline", True))
         remove_red_seal = bool(argd.get("doc.removeRedSeal", False))
+        gov_post_fix = bool(argd.get("doc.govPostFix", True))
         errMsg = ""  # 本次任务流程的异常信息
 
         # =============== 提取图片和原文本 ===============
@@ -482,6 +487,10 @@ class _MissionDocClass(Mission):
                     crop_msns = [c[1] for c in crops]
                     pass2_res = MissionOCR.addMissionWait(ocrArgd, crop_msns)
                     tbs = apply_offline_pass2_results(tbs, crop_indices, pass2_res)
+
+        # =============== 政务公文保守格式纠偏（纯离线正则，零幻觉） ===============
+        if gov_post_fix and has_ocr_tbs:
+            tbs = apply_gov_doc_post_fix(tbs)
 
         # =============== 可选 VLM 视觉模型增强（仅勾选启用时执行） ===============
         vlm_refiner = msnInfo.get("vlm")
