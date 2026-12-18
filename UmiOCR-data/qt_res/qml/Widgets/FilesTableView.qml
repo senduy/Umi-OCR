@@ -235,6 +235,9 @@ Item {
         id: tableArea
         anchors.fill: parent
         color: theme.bgColor
+        radius: size_.btnRadius
+        border.width: 1
+        border.color: theme.coverColor2
 
         Item {
             id: tableContainer
@@ -299,12 +302,12 @@ Item {
                 anchors.top: tableTopPanel.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
-                height: size_.line * 1.5
+                height: size_.line * 1.7
                 onWidthChanged: updateWidth0()
 
                 Row {
                     anchors.fill: parent
-                    spacing: -1
+                    spacing: 0
                     Repeater {
                         model: headerModel
                         id: headerRepeater
@@ -312,9 +315,8 @@ Item {
                             width: model.width
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            color: theme.bgColor
-                            border.width: 1
-                            border.color: theme.coverColor2
+                            color: theme.coverColor1
+                            border.width: 0
                             property alias maxWidth: hText.width
                             Text_ {
                                 id: hText
@@ -323,7 +325,16 @@ Item {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 verticalAlignment: Text.AlignVCenter // 垂直居中
                                 font.pixelSize: size_.smallText
+                                font.bold: true
+                                color: theme.subTextColor
                                 text: model.title
+                            }
+                            Rectangle {
+                                anchors.bottom: parent.bottom
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                height: 1
+                                color: theme.coverColor2
                             }
                         }
                     }
@@ -341,18 +352,18 @@ Item {
                 model: dataModel
                 clip: true
                 property var items: tableView.children[0].children
-                rowSpacing: -1
+                rowSpacing: 0
                 delegate: Item {
                     Component.onCompleted: updateWidth()
                     TableView.onReused: updateWidth()
-                    implicitHeight: size_.smallLine * 1.5
+                    implicitHeight: size_.line * 1.9
                     implicitWidth: 1
                     property int rowIndex: index
                     property var rowModel: model
                     property alias repeater: repeater
                     Row {
                         anchors.fill: parent
-                        spacing: -1
+                        spacing: 0
                         Repeater {
                             id: repeater
                             model: headerModel
@@ -360,9 +371,8 @@ Item {
                                 width: model.width
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                color: theme.bgColor
-                                border.width: 1
-                                border.color: theme.coverColor2
+                                color: (rowIndex % 2 === 1) ? theme.coverColor1 : theme.bgColor
+                                border.width: 0
                                 property alias maxWidth: hText.width
                                 property int columnIndex: index
                                 property string columnKey: model.key
@@ -384,13 +394,20 @@ Item {
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
                                     anchors.left: isLeft? parent.left : undefined
-                                    anchors.leftMargin: fTableRoot.spacing * 0.5
+                                    anchors.leftMargin: fTableRoot.spacing * 0.75
                                     anchors.horizontalCenter: isLeft? undefined : parent.horizontalCenter
                                     verticalAlignment: Text.AlignVCenter // 垂直居中
                                     font.pixelSize: size_.smallText
                                     color: (columnKey != "state"|| typeof rowModel.state != "string" || rowModel.state.length == 0) ? theme.subTextColor : 
                                         (rowModel.state.startsWith("×") ? theme.noColor : (rowModel.state.startsWith("√") ? theme.yesColor : theme.subTextColor))
                                     text: header.display ? header.display(rowModel[columnKey]) : rowModel[columnKey]
+                                }
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 1
+                                    color: theme.coverColor1
                                 }
                             }
                         }

@@ -131,6 +131,7 @@ Item {
     // 配置存储字典，key为展开形式，三个字典key对应
     property var originDict: { } // 键字典，键为展开形式，值指向configDict的项
     property var valueDict: { } // 值字典，动态变化
+    property int valueVersion: 0 // 值变更版本号，用于驱动 visibleWhen 条件显隐响应
     property var compDict: { } // 组件字典（不包括组）。可能不是所有配置项都有组件
     property var compList: [] // 保存所有组件（包括组）的列表，便于删除
 
@@ -274,6 +275,7 @@ Item {
             }
         }
         handleConfigGroup(configDict)
+        valueVersion++
     }
     // 尝试将字符串类型的变量转为合适的类型
     function str2var(str) {
@@ -299,6 +301,21 @@ Item {
     function getValue(key) {
         return valueDict[key]
     }
+    // 判断配置项/配置组当前是否满足条件显隐（visibleWhen）
+    function isVisible(key) {
+        if(!originDict || !originDict.hasOwnProperty(key))
+            return true
+        const cond = originDict[key].visibleWhen
+        if(cond === undefined || cond === null)
+            return true
+        if(typeof cond === "string")
+            return Boolean(valueDict[cond])
+        if(typeof cond === "object" && cond.key !== undefined)
+            return valueDict[cond.key] === cond.value
+        if(typeof cond === "function")
+            return Boolean(cond(valueDict))
+        return true
+    }
     // 设置值  键, 值, 是否刷新UI, 是否立刻写入本地（还是缓存写入）
     function setValue(key, val, isupdateUI=false, saveNow=false) {
         if(typeof val !== "object" && valueDict[key] === val) // 如果val不是数组或字典，排除相同值
@@ -309,6 +326,7 @@ Item {
             return
         }
         valueDict[key] = val
+        valueVersion++
         if(originDict[key].save) { // 需要保存值
             if(saveNow) // 立刻保存
                 settings.setValue(key, val)
@@ -410,6 +428,7 @@ Item {
             }
         }
         handleConfigGroup(configDict)
+        valueVersion++
     }
 
     // 总体 滚动视图
@@ -505,11 +524,13 @@ Item {
             property string title: "" // 标题
             property alias container: panelContainer // 容器
             property bool advanced: false // true时是高级选项
+            property bool condVisible: (configs && configs.valueVersion >= 0) ? configs.isVisible(key) : true
+            property bool isShown: condVisible && !(advanced && !configs.advanced)
             anchors.left: parent.left
             anchors.right: parent.right
-            // 高级模式，整组隐藏
-            height: (advanced&&!configs.advanced) ? 0 : groupText.height+groupRectangle.height
-            visible: !(advanced&&!configs.advanced)
+            // 高级模式或条件隐藏，整组折叠为0
+            height: isShown ? (groupText.height + groupRectangle.height) : 0
+            visible: isShown
             // 边框闪烁
             function kirakira() {
                 if(qmlapp.enabledEffect)
@@ -530,6 +551,9 @@ Item {
                 text: title
                 anchors.left: parent.left
                 anchors.leftMargin: size_.spacing
+                font.bold: true
+                font.pixelSize: size_.smallText
+                color: theme.subTextColor
                 // 显示标题时，自动高度；否则高度为0
                 height: (title) ? undefined:0
                 
@@ -543,20 +567,22 @@ Item {
                 anchors.topMargin: size_.smallSpacing
                 color: theme.bgColor
                 radius: size_.panelRadius
-                height: childrenRect.height + size_.smallSpacing
+                border.width: 1
+                border.color: theme.coverColor2
+                height: childrenRect.height + size_.spacing
 
                 Column {
                     id: panelContainer
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: size_.smallSpacing
+                    anchors.margins: size_.spacing
                     spacing: size_.smallSpacing
                 }
 
                 Item { // 底部占位
                     anchors.top: panelContainer.bottom
-                    height: size_.smallSpacing
+                    height: size_.spacing
                 }
             }
             // 闪烁边框
@@ -603,15 +629,23 @@ Item {
             property bool fold: false // 折叠状态
             property string foldKey: key+".fold" // 折叠键
             property alias isFold: foldBtn.checked // 折叠
+            property bool advanced: false // true时是高级选项
+            property bool condVisible: (configs && configs.valueVersion >= 0) ? configs.isVisible(key) : true
+            property bool isShown: condVisible && !(advanced && !configs.advanced)
             anchors.left: parent.left
             anchors.right: parent.right
             clip: true
-            // 折叠时高度=标题+0，展开时高度=标题+内容
-            height: groupText.height + (fold ? 0:panelContainer.height)
+            // 隐藏时高度为0；折叠时高度=标题栏，展开时高度=精致子卡片总高
+            height: isShown ? (innerCard.height) : 0
+            visible: isShown
 
             Component.onCompleted: {
                 origin = configs.originDict[key]
                 title = origin.title
+                if(origin.advanced) {
+                    advanced = origin.advanced
+                    title = "* "+title
+                }
                 // 折叠属性。origin值转布尔，undefined当成false
                 enabledFold = origin.enabledFold?true:false
                 const f = origin.fold?true:false
@@ -640,52 +674,80 @@ Item {
                 }
             }
             Loader { id: toolTipLoader }
-            // 背景
-            MouseAreaBackgroud { id: mouseAreaBackgroud }
-            // 标题
-            Text_ {
-                id: groupText
-                text: title+"："
-                anchors.left: parent.left
-                anchors.leftMargin: size_.smallSpacing
-                height: size_.line+size_.smallSpacing*2
-                verticalAlignment: Text.AlignVCenter
-            }
-            // 折叠按钮
-            Button_ {
-                id: foldBtn
-                visible: enabledFold
-                anchors.right: parent.right
-                anchors.rightMargin: size_.smallSpacing
-                anchors.verticalCenter: groupText.verticalCenter
-                height: groupText.height
-                textSize: size_.smallLine
-                textColor_: theme.subTextColor
-                text_: fold ? qsTr("展开")+" 🔽" : qsTr("折叠")+" 🔼"
-                bgColor_: theme.bgColor
-                onClicked: {
-                    fold=!fold
-                    uiSettings.setValue(foldKey, fold) // 折叠状态写入本地
-                }
-            }
-            // 内容
-            Column {
-                id: panelContainer
-                visible: !fold
-                anchors.left: panelLeftBorder.right
-                anchors.right: parent.right
-                anchors.top: groupText.bottom
-                anchors.leftMargin: size_.smallSpacing*0.5 // 子项右偏移
-            }
-            // 内容左边的边框
+
+            // 精致内嵌子卡片容器（如“VLM 视觉模型配置”独立浅底卡片）
             Rectangle {
-                id: panelLeftBorder
+                id: innerCard
                 anchors.left: parent.left
-                anchors.top: panelContainer.top
-                anchors.bottom: panelContainer.bottom
-                anchors.leftMargin: size_.smallSpacing*2
-                width: size_.smallSpacing*0.7
-                color: theme.coverColor2
+                anchors.right: parent.right
+                anchors.top: parent.top
+                radius: size_.btnRadius
+                color: theme.coverColor1
+                border.width: 1
+                border.color: theme.coverColor2
+                height: groupText.height + (fold ? 0 : (panelContainer.height + size_.smallSpacing))
+
+                // 悬停背景
+                MouseAreaBackgroud {
+                    id: mouseAreaBackgroud
+                    radius_: size_.btnRadius
+                }
+
+                // 左侧强调竖条
+                Rectangle {
+                    id: panelLeftBorder
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: size_.smallSpacing
+                    anchors.topMargin: size_.smallSpacing
+                    anchors.bottomMargin: size_.smallSpacing
+                    width: 3
+                    radius: 2
+                    color: theme.specialTextColor
+                }
+
+                // 标题
+                Text_ {
+                    id: groupText
+                    text: title
+                    font.bold: true
+                    color: theme.textColor
+                    anchors.left: panelLeftBorder.right
+                    anchors.leftMargin: size_.spacing
+                    height: size_.line + size_.spacing * 1.4
+                    verticalAlignment: Text.AlignVCenter
+                }
+                // 折叠按钮
+                Button_ {
+                    id: foldBtn
+                    visible: enabledFold
+                    anchors.right: parent.right
+                    anchors.rightMargin: size_.smallSpacing
+                    anchors.verticalCenter: groupText.verticalCenter
+                    height: groupText.height - 4
+                    textSize: size_.smallLine
+                    textColor_: theme.subTextColor
+                    text_: fold ? qsTr("展开")+" 🔽" : qsTr("折叠")+" 🔼"
+                    bgColor_: theme.bgColor
+                    borderWidth: 1
+                    borderColor: theme.coverColor2
+                    onClicked: {
+                        fold=!fold
+                        uiSettings.setValue(foldKey, fold) // 折叠状态写入本地
+                    }
+                }
+                // 内容
+                Column {
+                    id: panelContainer
+                    visible: !fold
+                    anchors.left: panelLeftBorder.right
+                    anchors.right: parent.right
+                    anchors.top: groupText.bottom
+                    anchors.leftMargin: size_.spacing
+                    anchors.rightMargin: size_.smallSpacing
+                    spacing: size_.smallSpacing * 0.6
+                }
             }
         }
     }
@@ -758,22 +820,37 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
-                anchors.margins: 1
+                anchors.topMargin: 2
+                anchors.bottomMargin: 2
+                anchors.rightMargin: 1
                 width: parent.width*0.5
                 color: theme.bgColor
-                border.width: 2
-                border.color: theme.coverColor2
+                border.width: textInput.activeFocus ? 1.5 : 1
+                border.color: textInput.activeFocus ? theme.specialTextColor : theme.coverColor2
                 radius: size_.btnRadius
 
                 TextInput_ {
                     id: textInput
                     clip: true
                     anchors.fill: parent
-                    anchors.leftMargin: parent.border.width
-                    anchors.rightMargin: parent.border.width
+                    anchors.leftMargin: 4
+                    anchors.rightMargin: 4
+                    echoMode: (origin && origin.isPassword) ? TextInput.PasswordEchoOnEdit : TextInput.Normal
                     onTextChanged: { // 对话框文本改变时设置值
                         rootText.set(text)
                     }
+                }
+                Text_ {
+                    visible: textInput.text === "" && origin !== undefined && origin.placeholder !== undefined && origin.placeholder !== ""
+                    text: (origin && origin.placeholder) ? origin.placeholder : ""
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    verticalAlignment: Text.AlignVCenter
+                    color: theme.coverColor4
+                    font.pixelSize: size_.smallText
+                    elide: Text.ElideRight
+                    clip: true
                 }
             }
         }
@@ -845,11 +922,13 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
-                anchors.margins: 1
+                anchors.topMargin: 2
+                anchors.bottomMargin: 2
+                anchors.rightMargin: 1
                 width: parent.width*0.25
                 color: theme.bgColor
-                border.width: 2
-                border.color: theme.coverColor2
+                border.width: textInput.activeFocus ? 1.5 : 1
+                border.color: textInput.activeFocus ? theme.specialTextColor : theme.coverColor2
                 radius: size_.btnRadius
 
                 TextInput_ {
@@ -859,7 +938,7 @@ Item {
                     anchors.right: unitText.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    anchors.leftMargin: parent.border.width
+                    anchors.leftMargin: 4
                     // anchors.rightMargin: parent.border.width
                     onTextChanged: { // 对话框文本改变时设置值
                         rootNumber.set(text)
@@ -915,7 +994,9 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
-                anchors.margins: 1
+                anchors.topMargin: 2
+                anchors.bottomMargin: 2
+                anchors.rightMargin: 1
                 width: parent.width*0.5
                 model: []
                 onCurrentIndexChanged: set() // 数值刷新
@@ -926,12 +1007,12 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     anchors.left: parent.left
                     anchors.right: downIcon.left
-                    anchors.leftMargin: size_.smallSpacing
+                    anchors.leftMargin: size_.spacing
                     anchors.rightMargin: size_.smallSpacing
                     verticalAlignment: Text.AlignVCenter
                     font.pixelSize: size_.text
                     font.family: theme.fontFamily
-                    color: theme.subTextColor
+                    color: theme.textColor
                     clip: true
                 }
                 // 前景箭头
@@ -949,8 +1030,8 @@ Item {
                 background: Rectangle {
                     anchors.fill: parent
                     color: theme.bgColor
-                    border.width: 2
-                    border.color: theme.coverColor2
+                    border.width: (comboBox.activeFocus || comboBox.hovered) ? 1.5 : 1
+                    border.color: (comboBox.activeFocus || comboBox.hovered) ? theme.specialTextColor : theme.coverColor2
                     radius: size_.btnRadius
                     
                     // 背景
@@ -961,21 +1042,22 @@ Item {
                 // 选项
                 delegate: ItemDelegate {
                     width: comboBox.width
-                    height: size_.line + size_.spacing
+                    height: size_.line + size_.spacing * 1.2
                     Text {
                         text: modelData + (comboBox.currentIndex===index? " √":"")
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        anchors.leftMargin: size_.smallSpacing
-                        anchors.rightMargin: size_.smallSpacing
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: size_.spacing
+                        anchors.rightMargin: size_.spacing
                         font.pixelSize: size_.text
                         font.family: theme.fontFamily
                         font.bold: comboBox.currentIndex===index
-                        color: comboBox.currentIndex===index? theme.textColor:theme.subTextColor
+                        color: comboBox.currentIndex===index ? theme.specialTextColor : theme.subTextColor
                         clip: true
                     }
                     background: Rectangle {
-                        color: theme.bgColor
+                        color: comboBox.currentIndex===index ? theme.coverColor1 : theme.bgColor
                         MouseAreaBackgroud {
                             radius_: 0
                             onClicked: parent.clicked()
@@ -1004,9 +1086,11 @@ Item {
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
-                anchors.margins: 1
+                anchors.topMargin: 2
+                anchors.bottomMargin: 2
+                anchors.rightMargin: 1
                 width: parent.width*0.5
-                color: theme.bgColor
+                color: "transparent"
 
                 // 选择按钮
                 IconButton {
@@ -1040,18 +1124,18 @@ Item {
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.right: iconButton.left
-                    anchors.rightMargin: 2
+                    anchors.rightMargin: 3
                     color: theme.bgColor
-                    border.width: 2
-                    border.color: theme.coverColor2
+                    border.width: textInput.activeFocus ? 1.5 : 1
+                    border.color: textInput.activeFocus ? theme.specialTextColor : theme.coverColor2
                     radius: size_.btnRadius
 
                     TextInput_ {
                         id: textInput
                         clip: true
                         anchors.fill: parent
-                        anchors.leftMargin: parent.border.width
-                        anchors.rightMargin: parent.border.width
+                        anchors.leftMargin: 4
+                        anchors.rightMargin: 4
                         onTextChanged: { // 对话框文本改变时设置值
                             rootFile.set(text)
                         }
@@ -1068,7 +1152,7 @@ Item {
 
             Rectangle {
                 anchors.fill: btnsRow
-                color: theme.bgColor
+                color: "transparent"
             }
             Row {
                 id: btnsRow
@@ -1076,6 +1160,8 @@ Item {
                 anchors.rightMargin: size_.smallSpacing
                 anchors.top: parent.top
                 anchors.bottom: parent.bottom
+                anchors.topMargin: 2
+                anchors.bottomMargin: 2
                 spacing: size_.smallSpacing
 
                 Repeater {
@@ -1087,6 +1173,8 @@ Item {
                         anchors.bottom: parent.bottom
                         bgColor_: info.bgColorKey?theme[info.bgColorKey]:theme.coverColor1
                         textColor_: info.textColorKey?theme[info.textColorKey]:theme.textColor
+                        borderWidth: 1
+                        borderColor: theme.coverColor2
 
                         onClicked: {
                             info.onClicked()

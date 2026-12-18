@@ -21,6 +21,8 @@ ToolTip {
         }
     }
 
+    padding: size_.spacing
+
     contentItem: Text { // 前景文字
         text: rootToolTip.text
         font.family: theme.fontFamily
@@ -30,7 +32,8 @@ ToolTip {
 
     background: Rectangle { // 背景矩形
         color: theme.bgColor
-        border.color: theme.coverColor4
+        border.width: 1
+        border.color: theme.coverColor3
         radius: size_.btnRadius
     }
 }

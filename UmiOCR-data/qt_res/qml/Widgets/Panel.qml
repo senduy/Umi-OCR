@@ -7,4 +7,6 @@ import QtQuick 2.15
 Rectangle {
     color: theme.coverColor1
     radius: size_.panelRadius
+    border.width: 1
+    border.color: theme.coverColor1
 }

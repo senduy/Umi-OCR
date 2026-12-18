@@ -8,6 +8,7 @@ import "../../Configs"
 Configs {
     category_: "BatchPDF"
     signal clickIgnoreArea() // 打开忽略区域
+    signal clickTestVlm() // 检测 VLM 地址识别与连通性
 
     configDict: {
         // OCR参数
@@ -51,6 +52,109 @@ Configs {
                     ["imageOnly", qsTr("仅OCR图片")],
                     ["textOnly", qsTr("仅拷贝原有文本")],
                 ],
+            },
+            "dpi": {
+                "title": qsTr("渲染精度 (DPI)"),
+                "toolTip": qsTr("整页强制OCR及高精度复核时的页面渲染分辨率。300 DPI 可大幅提升小字与标点准确率。"),
+                "default": 300,
+                "optionsList": [
+                    [150, "150 DPI (" + qsTr("快速") + ")"],
+                    [200, "200 DPI"],
+                    [250, "250 DPI"],
+                    [300, "300 DPI (" + qsTr("推荐") + ")"],
+                    [400, "400 DPI (" + qsTr("极清小字") + ")"],
+                ],
+            },
+            "highAccOffline": {
+                "title": qsTr("离线 CPU 精度增强"),
+                "default": true,
+                "toolTip": qsTr("纯离线 CPU 运行：启用自适应空白分块防双栏粘连、低对比度扫描件增强及低置信度行高清白边二次复核。"),
+            },
+            "removeRedSeal": {
+                "title": qsTr("去除红色印章干扰"),
+                "default": false,
+                "toolTip": qsTr("纯离线 CPU 通道分离去除红色公章/水印，提升盖章压字合同与票据的识别率。"),
+            },
+            "stripOldOcrText": {
+                "title": qsTr("清理旧隐藏文字层"),
+                "default": true,
+                "toolTip": qsTr("生成双层 PDF 前自动清除原文档中已有的劣质隐形 OCR 层（保留可见文字和图片），避免双层叠字乱码。"),
+            },
+            "vlmEnable": {
+                "title": qsTr("启用 VLM 视觉模型增强"),
+                "default": false,
+                "toolTip": qsTr("默认仅使用纯离线 CPU 引擎；勾选后展开 VLM 配置，调用本地或在线视觉模型对疑难行或整页做高精度复核。"),
+            },
+            "vlm": {
+                "title": qsTr("VLM 视觉模型配置"),
+                "type": "group",
+                "visibleWhen": "doc.vlmEnable",
+
+                "url": {
+                    "title": qsTr("接口地址 (URL)"),
+                    "default": "",
+                    "placeholder": qsTr("Base URL 或完整地址（自动识别）"),
+                    "toolTip": qsTr("自动识别 Base URL 或完整 Endpoint：\n• 仅填 Base URL（如 http://127.0.0.1:11434 或 https://api.xxx/v1）将自动补全 /chat/completions\n• 填完整地址（如 .../v1/chat/completions、.../api/chat、.../responses）将直接使用\n• 末尾加 # 可强制按原样地址请求"),
+                },
+                "apiKey": {
+                    "title": qsTr("API Key（可选）"),
+                    "default": "",
+                    "isPassword": true,
+                    "placeholder": qsTr("可留空（本地服务无需填写）"),
+                    "toolTip": qsTr("可选参数。本地 Ollama / vLLM / LM Studio 等无需鉴权时直接留空即可。"),
+                },
+                "model": {
+                    "title": qsTr("模型名称"),
+                    "default": "",
+                    "placeholder": qsTr("如 qwen2.5vl / gpt-4o-mini"),
+                    "toolTip": qsTr("填写目标服务可用的视觉多模态模型 ID（例如 qwen2.5vl:7b、gpt-4o-mini、doubao-1-5-vision-pro）。"),
+                },
+                "mode": {
+                    "title": qsTr("增强策略"),
+                    "default": "lowScore",
+                    "toolTip": qsTr("严格保留离线检测的精准坐标，仅提升识别文字准确率：\n• 疑难行高清重识：仅对低置信度行裁剪 300 DPI 局部图重识（最省流、本地小模型效果极佳）\n• 整页上下文校对：每页仅 1 次请求，结合整页视觉与语义修正形近字\n• 全行高清重识：全部行均由 VLM 重识（手写/模糊/古籍最高精度）"),
+                    "optionsList": [
+                        ["lowScore", qsTr("疑难行高清重识（推荐）")],
+                        ["pageProofread", qsTr("整页上下文校对（每页1次）")],
+                        ["allLines", qsTr("全行高清重识（最高精度）")],
+                    ],
+                },
+                "minScore": {
+                    "title": qsTr("触发重识置信度"),
+                    "default": 0.9,
+                    "isInt": false,
+                    "min": 0.5,
+                    "max": 1.0,
+                    "visibleWhen": {"key": "doc.vlm.mode", "value": "lowScore"},
+                    "toolTip": qsTr("离线识别置信度低于该阈值的文本行将送交 VLM 高清重识（建议 0.85~0.92）。"),
+                },
+                "timeout": {
+                    "title": qsTr("请求超时"),
+                    "default": 60,
+                    "isInt": true,
+                    "min": 5,
+                    "max": 600,
+                    "unit": qsTr("秒"),
+                    "advanced": true,
+                },
+                "concurrency": {
+                    "title": qsTr("并发请求数"),
+                    "default": 4,
+                    "isInt": true,
+                    "min": 1,
+                    "max": 16,
+                    "advanced": true,
+                },
+                "testBtns": {
+                    "title": qsTr("地址与连通性"),
+                    "btnsList": [
+                        {
+                            "text": qsTr("自动识别 URL 并测试"),
+                            "onClicked": clickTestVlm,
+                            "textColorKey": "specialTextColor",
+                        },
+                    ],
+                },
             },
         },
 

@@ -92,17 +92,19 @@ Item {
             }
         }
 
-        // 左：选项栏
+        // 左：现代分段式选项栏
         TabBar {
             id: bar
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
+            padding: 3
 
             background: Rectangle {
-                color: theme.bgColor
+                color: theme.coverColor1
+                radius: size_.btnRadius
             }
-            
+
             Repeater {
                 model: tabsModel
 
@@ -110,62 +112,35 @@ Item {
                     property string text_: modelData.title
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
+                    anchors.topMargin: 2
+                    anchors.bottomMargin: 2
                     checkable: true
-                    width: contentText.contentWidth + size_.line*2
+                    width: contentText.contentWidth + size_.line * 2.2
 
                     contentItem: Text_ {
                         id: contentText
                         text: parent.text_
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: parent.checked ? theme.textColor : theme.subTextColor
+                        color: parent.checked ? theme.specialTextColor : theme.subTextColor
                         font.bold: parent.checked
                     }
                     background: MouseAreaBackgroud {
                         anchors.fill: parent
-                        radius_: 0
+                        radius_: size_.btnRadius - 1
                         cursorShape: Qt.PointingHandCursor
+                        color_: theme.coverColor1
 
                         Rectangle {
                             anchors.fill: parent
-                            color: parent.parent.checked ? theme.coverColor3 : theme.coverColor2
+                            radius: size_.btnRadius - 1
+                            color: parent.parent.checked ? theme.bgColor : "#00000000"
+                            border.width: parent.parent.checked ? 1 : 0
+                            border.color: theme.coverColor2
                         }
                     }
 
-                    // 选中的动画
                     property bool runAni: false
-                    onCheckedChanged: {
-                        runAni = checked
-                    }
-                    SequentialAnimation{ // 串行动画
-                        running: qmlapp.enabledEffect && runAni
-                        // 动画1：放大
-                        NumberAnimation{
-                            target: contentText
-                            property: "scale"
-                            to: 1.3
-                            duration: 80
-                            easing.type: Easing.OutCubic
-                        }
-                        // 动画2：缩小
-                        NumberAnimation{
-                            target: contentText
-                            property: "scale"
-                            to: 1
-                            duration: 150
-                            easing.type: Easing.InCubic
-                        }
-                    }
-                }
-            }
-            
-            // 内圆角裁切
-            layer.enabled: true
-            layer.effect: OpacityMask {
-                maskSource: Rectangle {
-                    radius: size_.btnRadius
-                    width: bar.width
-                    height: bar.height
                 }
             }
         }

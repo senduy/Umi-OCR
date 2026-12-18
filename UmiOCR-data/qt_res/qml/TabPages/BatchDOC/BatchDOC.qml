@@ -113,6 +113,23 @@ TabPage {
         ctrlPanel.stopFinished()
     }
 
+    // 测试 VLM 地址自动识别与连通性
+    function testVlm() {
+        const url = configsComp.getValue("doc.vlm.url")
+        const apiKey = configsComp.getValue("doc.vlm.apiKey")
+        const model = configsComp.getValue("doc.vlm.model")
+        const timeout = configsComp.getValue("doc.vlm.timeout")
+        qmlapp.popup.simple(qsTr("正在检测 VLM 接口..."), url ? url : qsTr("未填写地址"))
+        tabPage.callPy("testVlmConnection", url, apiKey, model, timeout)
+    }
+
+    // 接收 VLM 连通性测试结果
+    function onVlmTestResult(res) {
+        const title = res.ok ? qsTr("VLM 接口检测通过") : qsTr("VLM 接口检测提示")
+        const type = res.ok ? "" : "warning"
+        qmlapp.popup.message(title, res.message, type)
+    }
+
     // 文件表格中单击文档
     function onClickDoc(index) {
         if(ctrlPanel.state_ !== "stop") return
@@ -197,7 +214,9 @@ TabPage {
     // ========================= 【布局】 =========================
 
     // 配置
-    configsComp: BatchDOCConfigs {}
+    configsComp: BatchDOCConfigs {
+        onClickTestVlm: tabPage.testVlm()
+    }
 
     // 主区域：可切换双栏面板
     DoubleSwitchableLayout {

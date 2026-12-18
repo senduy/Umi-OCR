@@ -71,6 +71,87 @@ def get_doc_options():
             ["textOnly", "仅拷贝原有文本"],
         ],
     }
+    opts["doc.dpi"] = {
+        "title": "渲染精度 (DPI)",
+        "toolTip": "整页强制OCR及高精度复核时的页面渲染分辨率。",
+        "default": 300,
+        "optionsList": [
+            [150, "150 DPI"],
+            [200, "200 DPI"],
+            [250, "250 DPI"],
+            [300, "300 DPI"],
+            [400, "400 DPI"],
+        ],
+    }
+    opts["doc.highAccOffline"] = {
+        "title": "离线 CPU 精度增强",
+        "toolTip": "纯离线 CPU 启用自适应空白分块、低对比度扫描件增强及低置信度行二次复核。",
+        "default": True,
+    }
+    opts["doc.removeRedSeal"] = {
+        "title": "去除红色印章干扰",
+        "toolTip": "纯离线 CPU 通道分离去除红色公章/水印。",
+        "default": False,
+    }
+    opts["doc.stripOldOcrText"] = {
+        "title": "清理旧隐藏文字层",
+        "toolTip": "生成双层 PDF 前自动清除已有劣质隐形 OCR 文字层（保留可见文字和图片）。",
+        "default": True,
+    }
+    opts["doc.vlmEnable"] = {
+        "title": "启用 VLM 视觉模型增强",
+        "toolTip": "默认关闭（纯离线 CPU）；设为 true 后使用配置的 VLM 视觉模型复核识别结果。",
+        "default": False,
+    }
+    opts["doc.vlm.url"] = {
+        "title": "VLM 接口地址 (URL)",
+        "toolTip": "自动识别 Base URL 或完整 Endpoint URL（末尾加 # 可强制原样请求）。",
+        "default": "",
+    }
+    opts["doc.vlm.apiKey"] = {
+        "title": "VLM API Key（可选）",
+        "toolTip": "可选，本地服务（Ollama/vLLM 等）留空即可。",
+        "default": "",
+    }
+    opts["doc.vlm.model"] = {
+        "title": "VLM 模型名称",
+        "toolTip": "目标服务支持的视觉模型 ID。",
+        "default": "",
+    }
+    opts["doc.vlm.mode"] = {
+        "title": "VLM 增强策略",
+        "toolTip": "lowScore（疑难行重识）/ pageProofread（整页校对）/ allLines（全行重识）。",
+        "default": "lowScore",
+        "optionsList": [
+            ["lowScore", "疑难行高清重识"],
+            ["pageProofread", "整页上下文校对"],
+            ["allLines", "全行高清重识"],
+        ],
+    }
+    opts["doc.vlm.minScore"] = {
+        "title": "VLM 触发重识置信度",
+        "toolTip": "lowScore 模式下，置信度低于此值的行送交 VLM 重识。",
+        "default": 0.9,
+        "isInt": False,
+        "min": 0.5,
+        "max": 1.0,
+    }
+    opts["doc.vlm.timeout"] = {
+        "title": "VLM 请求超时",
+        "toolTip": "单次请求超时秒数。",
+        "default": 60,
+        "isInt": True,
+        "min": 5,
+        "max": 600,
+    }
+    opts["doc.vlm.concurrency"] = {
+        "title": "VLM 并发数",
+        "toolTip": "单行重识并发请求数。",
+        "default": 4,
+        "isInt": True,
+        "min": 1,
+        "max": 16,
+    }
     opts = initConfigDict(opts)  # 格式化
     return opts
 
@@ -145,6 +226,7 @@ class _DocUnit:
         page_list = msnInfo["pageList"]
 
         self.password = password
+        self.strip_old_ocr_text = bool(options.get("doc.stripOldOcrText", True))
         self.dir_id = dir_id
         self.dir_path = dir_path
         self.origin_prefix = origin_prefix
@@ -241,6 +323,7 @@ class _DocUnit:
             "ignoreBlank": ignore_blank,  # 忽略空白页数
             "originPath": self.origin_path,  # 原始文件
             "password": self.password,  # 文档密码
+            "stripOldOcrText": self.strip_old_ocr_text,  # 清理旧隐形文字层
         }
 
         # 创建输出器

@@ -77,6 +77,12 @@ Item {
             if(Object.keys(all).length === 0) {
                 return false
             }
+            // 补齐新增内置主题（不覆盖用户已有自定义主题）
+            for(let bk in theme.all) {
+                if(!all.hasOwnProperty(bk)) {
+                    all[bk] = theme.all[bk]
+                }
+            }
             theme.all = all
             return true
         } catch (error) {

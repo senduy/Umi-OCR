@@ -15,14 +15,24 @@ Item {
         else visible = false
     }
 
-    Text_ {
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.margins: size_.spacing
-        wrapMode: TextEdit.Wrap
-        horizontalAlignment: Text.AlignHCenter
-        verticalAlignment: Text.AlignVCenter
-        text: tips
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: size_.spacing * 1.5
+        radius: size_.panelRadius
+        color: theme.coverColor1
+        border.width: 1
+        border.color: theme.coverColor2
+
+        Text_ {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.margins: size_.spacing * 2
+            wrapMode: TextEdit.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            color: theme.subTextColor
+            text: tips
+        }
     }
 }

@@ -1,11 +1,25 @@
 # 双层可搜索 searchable pdf
 # https://github.com/pymupdf/PyMuPDF/discussions/2299
 
+import math
 import os
 import fitz  # PyMuPDF
 
 from umi_log import logger
 from .output import Output
+
+
+def _is_cjk_char(ch):
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x3040 <= code <= 0x30FF
+        or 0x3130 <= code <= 0x318F
+        or 0xAC00 <= code <= 0xD7AF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFFEF
+    )
 
 
 class OutputPdfLayered(Output):
@@ -18,11 +32,18 @@ class OutputPdfLayered(Output):
         self.pdf = None
         self.existentPages = []  # 已处理的页数
         self.isInsertFont = False  # 是否有字体嵌入
-        self.opacity = 0  # 文本透明度为0
+        self.opacity = 0  # 0 表示双层隐形文字模式（使用 PDF 标准 render_mode=3）
+        # 重识前清理原 PDF 中已有的隐形旧 OCR 文字层（不影响可见文字与图片）
+        self.stripOldOcrText = bool(argd.get("stripOldOcrText", True))
         try:
             self.font = fitz.Font("cjk")  # 字体
         except Exception as e:
             raise Exception(f"Failed to load cjk font. {e}\n无法加载cjk字体。")
+        # 预计算字体上升/下降度量，用于精准校准文字基线与字号
+        self._asc = float(getattr(self.font, "ascender", 0.9))
+        self._desc = float(getattr(self.font, "descender", -0.2))
+        self._span = max(self._asc - self._desc, 0.8)
+        self._base_ratio = self._asc / self._span
         try:
             self.pdf = self._getPDF(self.originPath)  # 加载pymupdf对象
         except Exception as e:
@@ -65,20 +86,160 @@ class OutputPdfLayered(Output):
         doc.close()  # 释放原文档
         return pdf
 
-    # 计算填满宽和高的一行字体大小
+    # 兼容保留：按解析式直接计算适配宽度的字号
     def _calculateFontSize(self, text, w, h):
-        if h > w:  # 竖排转为横排计算
+        if h > w:
             w, h = h, w
-        fontsize = round(h)  # 字体大小初值，假设为行高
-        minSize = 5  # 大小下限
-        getLen = lambda text, s: self.font.text_length(text, fontsize=s)
-        while getLen(text, fontsize) > w and fontsize >= minSize:
-            fontsize -= 1  # 尝试减小字体，直到行宽刚好小于界限
-        while getLen(text, fontsize) < w:
-            fontsize += 1  # 尝试增大字体，直到行宽刚好超过界限
-        while getLen(text, fontsize) > w and fontsize >= minSize:
-            fontsize -= 0.1  # 再次减小字体，将精度提升到 0.1
-        return fontsize
+        if w <= 0 or not text:
+            return 5.0
+        unit_len = self.font.text_length(text, fontsize=1.0)
+        if unit_len <= 1e-6:
+            return max(5.0, float(h))
+        return max(1.5, float(w) / unit_len)
+
+    # 仅剥离页面上已有的旧隐形 OCR 文字层（render_mode=3 或 opacity=0），不损伤任何可见文字、图片或矢量图形
+    def _stripOldInvisibleText(self, page):
+        try:
+            traces = page.get_texttrace()
+            if not traces:
+                return
+            vis_rects = []
+            invis_rects = []
+            for t in traces:
+                # get_texttrace() 与 add_redact_annot() 均位于同一未旋转页面坐标系
+                r = fitz.Rect(t["bbox"])
+                is_invis = t.get("type") == 3 or t.get("opacity", 1.0) == 0
+                if is_invis:
+                    invis_rects.append(r)
+                else:
+                    vis_rects.append(r)
+            if not invis_rects:
+                return
+            added = 0
+            for r in invis_rects:
+                if r.is_empty or r.width <= 0.1 or r.height <= 0.1:
+                    continue
+                # 安全保护：绝不擦除与可见文字重叠的区域
+                if any(r.intersects(vr) for vr in vis_rects):
+                    continue
+                page.add_redact_annot(r)
+                added += 1
+            if added > 0:
+                page.apply_redactions(
+                    images=fitz.PDF_REDACT_IMAGE_NONE,
+                    graphics=fitz.PDF_REDACT_LINE_ART_NONE,
+                )
+        except Exception:
+            logger.warning("清理旧隐形文字层失败，跳过清理继续写入。", exc_info=True)
+
+    # 写入单段精确贴合四点四边形的文字（支持任意倾斜角、水平缩放 Tz、基线校准与页面旋转）
+    def _insertAlignedSpan(self, page, text, trailing_space, p0, p1, p2, p3, protation):
+        if not text:
+            return
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        top_w = math.hypot(dx, dy)
+        bot_w = math.hypot(p2[0] - p3[0], p2[1] - p3[1])
+        left_h = math.hypot(p3[0] - p0[0], p3[1] - p0[1])
+        right_h = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        box_w = 0.5 * (top_w + bot_w)
+        box_h = 0.5 * (left_h + right_h)
+        if box_w <= 0.5 or box_h <= 0.5 or top_w <= 1e-4:
+            return
+
+        # 视觉坐标系（Y 向下）中文本行基线方向角
+        theta_deg = math.degrees(math.atan2(dy, dx))
+        # 对极小检测抖动（< 0.8°）归零保持水平整洁
+        if abs(theta_deg) < 0.8:
+            theta_deg = 0.0
+
+        # 由真实行高推导字号，彻底避免宽字距标题字号爆炸遮挡上下行
+        fontsize = max(1.5, box_h / self._span)
+        nat_w = self.font.text_length(text, fontsize=fontsize)
+        if nat_w <= 1e-6:
+            return
+
+        # 通过仿射水平缩放 sx 使行宽精准贴合 box_w，严禁反向放大 fontsize 导致遮挡上下行
+        sx = box_w / nat_w
+        if sx < 0.25:
+            sx = 0.25
+            fontsize = max(1.5, box_w / (self.font.text_length(text, fontsize=1.0) * sx))
+        elif sx > 20.0:
+            sx = 20.0
+
+        # 若排版解析指示英文换行需空格，附带尾随空格保证复制文本不粘词
+        insert_text = text + (" " if trailing_space else "")
+
+        # 按字体 ascender/descender 比例精确定位基线起点（视觉坐标系）
+        bx = p0[0] + (p3[0] - p0[0]) * self._base_ratio
+        by = p0[1] + (p3[1] - p0[1]) * self._base_ratio
+
+        # 映射到未旋转 PDF 页面坐标系，并在 morph 中同时叠加水平缩放与总旋转角
+        pt = fitz.Point(bx, by) * page.derotation_matrix
+        eff_rad = math.radians(theta_deg - protation)
+        ux = math.cos(eff_rad)
+        uy = math.sin(eff_rad)
+        # PyMuPDF morph 矩阵在 PDF Y-up 空间中运行，旋转正弦分量取负号
+        mat = fitz.Matrix(sx * ux, -sx * uy, uy, ux, 0, 0)
+
+        if self.opacity == 0:
+            # ISO 32000 标准不可见 OCR 文本渲染模式（3 Tr）
+            page.insert_text(
+                pt,
+                insert_text,
+                fontsize=fontsize,
+                fontname="cjk",
+                render_mode=3,
+                morph=(pt, mat),
+                overlay=True,
+            )
+        else:
+            # 单层纯文本模式（OutputPdfOneLayer）可见渲染
+            page.insert_text(
+                pt,
+                insert_text,
+                fontsize=fontsize,
+                fontname="cjk",
+                render_mode=0,
+                stroke_opacity=self.opacity,
+                fill_opacity=self.opacity,
+                morph=(pt, mat),
+                overlay=True,
+            )
+
+    # 竖排文本精准写入：中文/日文竖排逐字竖列摆放，西文旋转竖排沿长边旋转贴合
+    def _insertVerticalBlock(self, page, text, trailing_space, p0, p1, p2, p3, protation):
+        chars = [ch for ch in text if ch not in ("\r", "\n")]
+        if not chars:
+            return
+        non_space = [ch for ch in chars if not ch.isspace()]
+        cjk_cnt = sum(1 for ch in non_space if _is_cjk_char(ch))
+        cjk_ratio = cjk_cnt / float(max(len(non_space), 1))
+
+        # 西文/数字竖排（如图表纵轴标签）：沿长边方向旋转写入
+        if cjk_ratio < 0.35:
+            # 若 p0->p3 向下，按从下到上或从上到下写入；以 p3->p0（-90° 向上）为主流图表方向，
+            # 将四边形顶点轮转使长边成为文本行方向
+            self._insertAlignedSpan(page, text, trailing_space, p3, p0, p1, p2, protation)
+            return
+
+        # 中日韩竖排：保证从上到下沿竖列逐字直立放置，划选与阅读完全顺滑
+        top_l, top_r = p0, p1
+        bot_l, bot_r = p3, p2
+        if (top_l[1] + top_r[1]) > (bot_l[1] + bot_r[1]):
+            top_l, top_r, bot_l, bot_r = bot_l, bot_r, top_l, top_r
+
+        n = len(chars)
+        for i, ch in enumerate(chars):
+            t0 = i / float(n)
+            t1 = (i + 1) / float(n)
+            c0 = (top_l[0] + (bot_l[0] - top_l[0]) * t0, top_l[1] + (bot_l[1] - top_l[1]) * t0)
+            c1 = (top_r[0] + (bot_r[0] - top_r[0]) * t0, top_r[1] + (bot_r[1] - top_r[1]) * t0)
+            c3 = (top_l[0] + (bot_l[0] - top_l[0]) * t1, top_l[1] + (bot_l[1] - top_l[1]) * t1)
+            c2 = (top_r[0] + (bot_r[0] - top_r[0]) * t1, top_r[1] + (bot_r[1] - top_r[1]) * t1)
+            self._insertAlignedSpan(
+                page, ch, (trailing_space and i == n - 1), c0, c1, c2, c3, protation
+            )
 
     def print(self, res):  # 输出图片结果
         if not self.pdf:
@@ -90,34 +251,73 @@ class OutputPdfLayered(Output):
             return  # 忽略空白
 
         page = self.pdf[pno]  # 当前页对象
-        page.clean_contents()  # 内容流清理、语法更正，减少错误
         protation = page.rotation  # 获取页面旋转角度
+        data = res.get("data") or []
+
+        # 判断本页是否有需要写入的新 OCR 文本
+        has_ocr_write = any(
+            not (self.opacity == 0 and tb.get("from") == "text") and tb.get("text")
+            for tb in data
+        )
+        if not has_ocr_write:
+            return
+
+        # 双层模式下，写入新 OCR 文本前先安全清除旧隐形 OCR 文字层，防止双层叠字乱码
+        if self.opacity == 0 and self.stripOldOcrText:
+            self._stripOldInvisibleText(page)
+
+        # 用 q ... Q 安全包裹原页面内容流，防止原 PDF 残留未闭合变换矩阵影响新写入的文本坐标
+        try:
+            page.wrap_contents()
+        except Exception:
+            page.clean_contents()
+
         isInsertFont = False  # 当前是否进行过字体注入
-        # 插入文本，用shape.insert_text（可编辑）或page.insert_text（不可编辑）
-        for tb in res["data"]:
-            if self.opacity == 0 and "from" in tb and tb["from"] == "text":
-                continue  # 双层（透明文字）模式下，跳过直接提取的文本，只写入OCR文本
+        for tb in data:
+            if self.opacity == 0 and tb.get("from") == "text":
+                continue  # 双层（隐形文字）模式下，跳过原 PDF 自带文本，只写入 OCR 文本
+            text = tb.get("text", "")
+            box = tb.get("box")
+            if not text or not box or len(box) < 4:
+                continue
             if not isInsertFont:  # 页面插入字体
                 self.isInsertFont = isInsertFont = True
                 page.insert_font(fontname="cjk", fontbuffer=self.font.buffer)
-            text = tb["text"]
-            box = tb["box"]
-            x0, y0 = box[0]
-            x2, y2 = box[2]
-            w = x2 - x0
-            h = y2 - y0
-            fontsize = self._calculateFontSize(text, w, h)
-            # 插入点的 旋转后的坐标
-            point = fitz.Point(x0, y2) * page.derotation_matrix
-            page.insert_text(
-                point,
-                text,
-                fontsize,
-                fontname="cjk",
-                rotate=protation,  # 文本角度设定
-                stroke_opacity=self.opacity,  # 描边透明度
-                fill_opacity=self.opacity,  # 填充（字体）透明度
-            )
+
+            trailing_space = tb.get("end") == " "
+            # 支持未来或插件提供的词级子框（word_boxes）实现词级精准贴合
+            word_boxes = tb.get("word_boxes")
+            if isinstance(word_boxes, list) and word_boxes:
+                for wi, wb in enumerate(word_boxes):
+                    wtext = wb.get("text", "")
+                    wbox = wb.get("box")
+                    if not wtext or not wbox or len(wbox) < 4:
+                        continue
+                    is_last = wi == len(word_boxes) - 1
+                    self._insertAlignedSpan(
+                        page,
+                        wtext,
+                        trailing_space if is_last else False,
+                        wbox[0],
+                        wbox[1],
+                        wbox[2],
+                        wbox[3],
+                        protation,
+                    )
+                continue
+
+            p0, p1, p2, p3 = box[0], box[1], box[2], box[3]
+            top_w = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            left_h = math.hypot(p3[0] - p0[0], p3[1] - p0[1])
+            # 识别竖排文本块（高宽比 > 1.35 且字符数 >= 2）
+            if left_h > top_w * 1.35 and len(text.strip()) >= 2:
+                self._insertVerticalBlock(
+                    page, text, trailing_space, p0, p1, p2, p3, protation
+                )
+            else:
+                self._insertAlignedSpan(
+                    page, text, trailing_space, p0, p1, p2, p3, protation
+                )
 
     def onEnd(self):  # 结束时保存。
         if not self.pdf:

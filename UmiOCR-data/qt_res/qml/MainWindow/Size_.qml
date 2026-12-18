@@ -30,19 +30,19 @@ Item {
     // 窗口圆角
     property real windowRadius: 0
     // 基础圆角
-    property real baseRadius: 6 * scale
+    property real baseRadius: 7 * scale
     // 按钮圆角
     property real btnRadius: baseRadius
     // 面板圆角
-    property real panelRadius: baseRadius * 1.7
+    property real panelRadius: baseRadius * 1.6
 
     // 水平标签栏高度
-    property real hTabBarHeight: line * 1.8
+    property real hTabBarHeight: line * 2.1
 
     // 常用间距
-    property real spacing: 7 * scale
+    property real spacing: 8 * scale
     // 小间距
-    property real smallSpacing: 4 * scale
+    property real smallSpacing: 5 * scale
 
     // 语言缩放系数
     // 在相同的行高内，有些语言经过缩放可以表现更好。如英文可以比汉字的字号更小。

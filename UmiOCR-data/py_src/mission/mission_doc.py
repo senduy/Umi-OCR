@@ -16,8 +16,19 @@ from .mission_ocr import MissionOCR
 from ..ocr.tbpu import getParser
 from ..ocr.tbpu import IgnoreArea
 from ..ocr.tbpu.parser_tools.paragraph_parse import word_separator  # 上下句间隔符
+from ..ocr.doc_enhance import (
+    preprocess_page_image,
+    build_adaptive_tiles,
+    compute_tile_edge_distance,
+    deduplicate_tile_boxes,
+    prepare_offline_pass2_crops,
+    apply_offline_pass2_results,
+    pil_to_png_bytes,
+)
 
-MinSize = 1080  # 最小渲染分辨率
+MinSize = 1080  # 最小渲染分辨率（兼容旧默认值）
+DefaultDpi = 300  # 默认高精渲染 DPI
+MaxRenderSide = 5600  # 单页渲染长边上限，防止超大幅面图纸内存暴涨
 
 # 合法文件后缀
 DocSuf = [
@@ -145,40 +156,154 @@ class _MissionDocClass(Mission):
         # 获取排版解析器对象
         if "tbpu.parser" in argd:
             msnInfo["tbpu"].append(getParser(argd["tbpu.parser"]))
+        # 可选 VLM 视觉模型增强（默认关闭，纯离线 CPU 运行不加载不联网）
+        msnInfo["vlm"] = None
+        if argd.get("doc.vlmEnable", False):
+            vlm_url = str(argd.get("doc.vlm.url", "") or "").strip()
+            if vlm_url:
+                try:
+                    from ..ocr.vlm_client import VlmRefiner
+
+                    msnInfo["vlm"] = VlmRefiner(
+                        url=vlm_url,
+                        api_key=str(argd.get("doc.vlm.apiKey", "") or ""),
+                        model=str(argd.get("doc.vlm.model", "") or ""),
+                        mode=str(argd.get("doc.vlm.mode", "lowScore") or "lowScore"),
+                        min_score=float(argd.get("doc.vlm.minScore", 0.90) or 0.90),
+                        timeout=int(argd.get("doc.vlm.timeout", 60) or 60),
+                        concurrency=int(argd.get("doc.vlm.concurrency", 4) or 4),
+                    )
+                    logger.info(
+                        f"已启用 VLM 视觉增强：{msnInfo['vlm'].url_info['kind_label']} -> {msnInfo['vlm'].endpoint}"
+                    )
+                except Exception as e:
+                    logger.error(f"初始化 VLM 增强器失败，将回退至纯离线 CPU 模式：{e}")
+            else:
+                logger.warning("已勾选启用 VLM 视觉增强，但未填写接口地址 URL，将使用纯离线 CPU 模式。")
         return self.addMissionList(msnInfo, pageList)
+
+    def _compute_render_zoom(self, rect, target_dpi, high_acc_offline):
+        w = max(abs(rect[2] - rect[0]), 1.0)
+        h = max(abs(rect[3] - rect[1]), 1.0)
+        if high_acc_offline:
+            zoom = max(1.0, float(target_dpi) / 72.0)
+            m = min(w, h)
+            if m * zoom < MinSize:
+                zoom = MinSize / m
+            max_side = max(w, h)
+            if max_side * zoom > MaxRenderSide:
+                zoom = max(1.0, MaxRenderSide / max_side)
+            return zoom
+        m = min(w, h)
+        if m < MinSize:
+            return MinSize / m
+        return 1.0
+
+    def _render_page_rgb(self, page, zoom, clip=None):
+        matrix = fitz.Matrix(zoom, zoom) if abs(zoom - 1.0) > 1e-4 else fitz.Identity
+        pix = page.get_pixmap(matrix=matrix, clip=clip, alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        return img
+
+    def _append_image_tasks(
+        self, imgs, pil_img, origin_xy, scale_w, scale_h, high_acc_offline, remove_red_seal, tile_id_counter
+    ):
+        proc_img = preprocess_page_image(
+            pil_img, auto_contrast=high_acc_offline, remove_red_seal=remove_red_seal
+        )
+        if high_acc_offline:
+            tiles = build_adaptive_tiles(
+                proc_img, max_tile_side=1800, max_tile_width=2600, enable_column_split=True
+            )
+        else:
+            tiles = [
+                {
+                    "image": proc_img,
+                    "x": 0,
+                    "y": 0,
+                    "w": proc_img.width,
+                    "h": proc_img.height,
+                    "cut_left": False,
+                    "cut_top": False,
+                    "cut_right": False,
+                    "cut_bottom": False,
+                }
+            ]
+        ox, oy = origin_xy
+        multi_tile = len(tiles) > 1
+        for tile in tiles:
+            tid = tile_id_counter[0] if multi_tile else None
+            tile_id_counter[0] += 1
+            imgs.append(
+                {
+                    "bytes": pil_to_png_bytes(tile["image"]),
+                    "xy": (ox + tile["x"] * scale_w, oy + tile["y"] * scale_h),
+                    "scale_w": scale_w,
+                    "scale_h": scale_h,
+                    "_tile_id": tid,
+                    "_tile_info": tile if multi_tile else None,
+                }
+            )
+        return proc_img
+
+    def _prepare_ocr_argd(self, argd, high_acc_offline):
+        ocrArgd = {}
+        for k in argd:
+            if k.startswith("ocr."):
+                ocrArgd[k] = argd[k]
+        # 开启离线高精度模式时，防止默认 960/1024 的低边长上限把 300 DPI 分块再次糊化
+        if high_acc_offline:
+            for k, v in list(ocrArgd.items()):
+                if not isinstance(v, (int, float)):
+                    continue
+                if k.endswith(".maxSideLen") or k == "ocr.maxSideLen":
+                    if 0 < v < 2560:
+                        ocrArgd[k] = 2560
+                elif k.endswith(".limit_side_len") or k == "ocr.limit_side_len":
+                    if 0 < v < 2880:
+                        ocrArgd[k] = 2880
+        return ocrArgd
 
     def msnTask(self, msnInfo, pno):  # 执行msn。pno为当前页数
         doc = msnInfo["doc"]  # 文档对象
         page = doc[pno]  # 页面对象
         argd = msnInfo["argd"]  # 参数
-        extractionMode = argd["doc.extractionMode"]  # OCR内容模式
+        extractionMode = argd.get("doc.extractionMode", "mixed")  # OCR内容模式
         """ mixed - 混合OCR/拷贝文本
             fullPage - 整页强制OCR
             imageOnly - 仅OCR图片
             textOnly - 仅拷贝原有文本 """
+        target_dpi = int(argd.get("doc.dpi", DefaultDpi) or DefaultDpi)
+        high_acc_offline = bool(argd.get("doc.highAccOffline", True))
+        remove_red_seal = bool(argd.get("doc.removeRedSeal", False))
         errMsg = ""  # 本次任务流程的异常信息
 
         # =============== 提取图片和原文本 ===============
         imgs = []  # 待OCR的图片列表
         tbs = []  # text box 文本块列表
         page_rotation = page.rotation  # 获取页面的旋转角度
+        page_img_cache = None  # 缓存高清整页图，供离线二阶段复核与可选 VLM 复用
+        tile_id_counter = [0]
+        has_tiled_ocr = False
+
         if extractionMode == "fullPage":  # 模式：整页强制OCR
-            # 检查页面边长，如果低于阈值，则增加放大系数，以提高渲染清晰度
             rect = page.rect
-            w, h = abs(rect[2] - rect[0]), abs(rect[3] - rect[1])
-            m = min(w, h)
-            if m < MinSize:
-                zoom = MinSize / max(m, 1)
-                matrix = fitz.Matrix(zoom, zoom)
-            else:
-                zoom = 1
-                matrix = fitz.Identity
-            p = page.get_pixmap(matrix=matrix)
-            bytes = p.tobytes("png")
-            scale = 1 / zoom
-            imgs.append(
-                {"bytes": bytes, "xy": (0, 0), "scale_w": scale, "scale_h": scale}
+            zoom = self._compute_render_zoom(rect, target_dpi, high_acc_offline)
+            raw_page_img = self._render_page_rgb(page, zoom)
+            scale = 1.0 / zoom
+            before_cnt = len(imgs)
+            page_img_cache = self._append_image_tasks(
+                imgs,
+                raw_page_img,
+                (0.0, 0.0),
+                scale,
+                scale,
+                high_acc_offline,
+                remove_red_seal,
+                tile_id_counter,
             )
+            if len(imgs) - before_cnt > 1:
+                has_tiled_ocr = True
         else:
             # 获取元素 https://pymupdf.readthedocs.io/en/latest/_images/img-textpage.png
             # https://pymupdf.readthedocs.io/en/latest/textpage.html#structure-of-dictionary-outputs
@@ -192,47 +317,59 @@ class _MissionDocClass(Mission):
                     # 提取图片相对旋转角，加上页面旋转角，得到图片绝对旋转角
                     transform = t["transform"]
                     img_rotation = transform_to_rotation(transform)
-                    abs_rotation = round(page_rotation+img_rotation) % 360
+                    abs_rotation = round(page_rotation + img_rotation) % 360
                     img_bytes = t["image"]  # 图片字节
-                    bbox = t["bbox"]  # 图片包围盒
-                    # 图片视觉大小、原始大小、缩放比例
-                    w1, h1 = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                    # get_text("dict") 返回的是未旋转坐标系下的 bbox，需映射到视觉坐标系 page.rect
+                    img_rect = fitz.Rect(t["bbox"])
+                    if page_rotation != 0:
+                        img_rect = img_rect * page.rotation_matrix
+                    w1, h1 = img_rect.width, img_rect.height
                     w2, h2 = t["width"], t["height"]
-                    # 特殊情况：图片宽高为0
-                    if w2 <= 0 or h2 <= 0:
+                    if w1 <= 0.5 or h1 <= 0.5 or w2 <= 0 or h2 <= 0:
                         continue
-                    # 单独计算宽高的缩放比例
-                    scale_w = w1 / w2
-                    scale_h = h1 / h2
-                    # 如果图片有绝对旋转，则逆向旋转图片字节
                     if page_rotation != 0 or img_rotation != 0:
-                        logger.debug(f"P{pno}-{len(imgs)} 旋转：页面{page_rotation}°，图片{img_rotation}°，绝对{abs_rotation}°")
-                    if abs_rotation != 0:
+                        logger.debug(
+                            f"P{pno}-{len(imgs)} 旋转：页面{page_rotation}°，图片{img_rotation}°，绝对{abs_rotation}°"
+                        )
+                    pimg = None
+                    # 非 90° 整倍倾斜图片：直接按视觉裁剪区高精渲染，彻底规避外接盒失真
+                    if abs_rotation % 90 != 0:
+                        clip_rect = img_rect & page.rect
+                        if clip_rect.width > 1 and clip_rect.height > 1:
+                            zoom = self._compute_render_zoom(clip_rect, target_dpi, high_acc_offline)
+                            pimg = self._render_page_rgb(page, zoom, clip=clip_rect)
+                            img_rect = clip_rect
+                            w1, h1 = img_rect.width, img_rect.height
+                    if pimg is None:
                         try:
-                            with Image.open(BytesIO(img_bytes)) as pimg:
-                                # 记录原图格式
-                                format = pimg.format
-                                if not format:
-                                    format = "PNG"
-                                # PDF的旋转是顺时针，需要逆时针旋转图片
-                                pimg = pimg.rotate(-abs_rotation, expand=True)
-                                # 将旋转后的图片转回bytes
-                                buffered = BytesIO()
-                                pimg.save(buffered, format=format)
-                                img_bytes = buffered.getvalue()
+                            with Image.open(BytesIO(img_bytes)) as raw_im:
+                                pimg = raw_im.convert("RGB")
+                                if abs_rotation != 0:
+                                    # PDF 旋转为顺时针，PIL.rotate 为逆时针
+                                    pimg = pimg.rotate(-abs_rotation, expand=True)
                         except Exception:
                             logger.error(
-                                "旋转文档图片异常。", exc_info=True, stack_info=True
+                                "读取或旋转文档图片异常。", exc_info=True, stack_info=True
                             )
-                    # 记录图片
-                    imgs.append(
-                        {
-                            "bytes": img_bytes,
-                            "xy": (bbox[0], bbox[1]),
-                            "scale_w": scale_w,
-                            "scale_h": scale_h,
-                        }
+                            pimg = None
+                    if pimg is None or pimg.width <= 0 or pimg.height <= 0:
+                        continue
+                    # 在旋转完成后再计算最终宽高缩放比例（修复 90°/270° 旋转宽高互换错位 Bug）
+                    scale_w = w1 / float(pimg.width)
+                    scale_h = h1 / float(pimg.height)
+                    before_cnt = len(imgs)
+                    self._append_image_tasks(
+                        imgs,
+                        pimg,
+                        (img_rect.x0, img_rect.y0),
+                        scale_w,
+                        scale_h,
+                        high_acc_offline,
+                        remove_red_seal,
+                        tile_id_counter,
                     )
+                    if len(imgs) - before_cnt > 1:
+                        has_tiled_ocr = True
                 # ========== 获取文本块 ==========
                 elif t["type"] == 0 and (
                     extractionMode == "textOnly" or extractionMode == "mixed"
@@ -287,12 +424,10 @@ class _MissionDocClass(Mission):
             tbs[i1]["end"] = sep
 
         # =============== 调用OCR，将 imgs 的内容提取出来放入 tbs ===============
+        ocrArgd = {}
+        ocr_tbs = []
         if imgs:
-            # 提取 "ocr." 开头的参数，组装OCR参数字典
-            ocrArgd = {}
-            for k in argd:
-                if k.startswith("ocr."):
-                    ocrArgd[k] = argd[k]
+            ocrArgd = self._prepare_ocr_argd(argd, high_acc_offline)
             # 调用OCR，堵塞等待任务完成
             ocrList = MissionOCR.addMissionWait(ocrArgd, imgs)
             # 整理OCR结果
@@ -302,15 +437,62 @@ class _MissionDocClass(Mission):
                     x, y = o["xy"]
                     scale_w = o["scale_w"]
                     scale_h = o["scale_h"]
+                    tid = o.get("_tile_id")
+                    tinfo = o.get("_tile_info")
                     for r in res["data"]:
+                        if tinfo is not None:
+                            r["_tile_id"] = tid
+                            r["_edge_dist"] = compute_tile_edge_distance(r["box"], tinfo)
                         # 将所有文本块的坐标，从图片相对坐标系，转为页面绝对坐标系
                         for bi in range(4):
                             r["box"][bi][0] = r["box"][bi][0] * scale_w + x
                             r["box"][bi][1] = r["box"][bi][1] * scale_h + y
                         r["from"] = "ocr"  # 来源：OCR
-                        tbs.append(r)
+                        ocr_tbs.append(r)
                 elif res["code"] != 101:
                     errMsg += f'[Error] OCR code:{res["code"]} msg:{res["data"]}\n'
+
+            # 跨切片重叠去重
+            if has_tiled_ocr and ocr_tbs:
+                ocr_tbs = deduplicate_tile_boxes(ocr_tbs)
+            else:
+                for r in ocr_tbs:
+                    r.pop("_tile_id", None)
+                    r.pop("_edge_dist", None)
+
+            tbs.extend(ocr_tbs)
+
+        # =============== 离线 CPU 二阶段高清复核（默认纯离线） ===============
+        has_ocr_tbs = any(tb.get("from") == "ocr" for tb in tbs)
+        if high_acc_offline and has_ocr_tbs:
+            has_low_score = any(
+                tb.get("from") == "ocr" and float(tb.get("score", 1.0)) < 0.85
+                for tb in tbs
+            )
+            if has_low_score:
+                if page_img_cache is None:
+                    zoom = self._compute_render_zoom(page.rect, target_dpi, True)
+                    raw_img = self._render_page_rgb(page, zoom)
+                    page_img_cache = preprocess_page_image(
+                        raw_img, auto_contrast=True, remove_red_seal=remove_red_seal
+                    )
+                crops = prepare_offline_pass2_crops(page_img_cache, page.rect, tbs, min_score=0.85)
+                if crops:
+                    crop_indices = [c[0] for c in crops]
+                    crop_msns = [c[1] for c in crops]
+                    pass2_res = MissionOCR.addMissionWait(ocrArgd, crop_msns)
+                    tbs = apply_offline_pass2_results(tbs, crop_indices, pass2_res)
+
+        # =============== 可选 VLM 视觉模型增强（仅勾选启用时执行） ===============
+        vlm_refiner = msnInfo.get("vlm")
+        if vlm_refiner is not None and has_ocr_tbs:
+            if page_img_cache is None:
+                zoom = self._compute_render_zoom(page.rect, target_dpi, True)
+                raw_img = self._render_page_rgb(page, zoom)
+                page_img_cache = preprocess_page_image(
+                    raw_img, auto_contrast=high_acc_offline, remove_red_seal=remove_red_seal
+                )
+            tbs = vlm_refiner.refine_page(page_img_cache, page.rect, tbs)
 
         # =============== tbpu文本块后处理 ===============
         # 忽略区域

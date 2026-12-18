@@ -14,13 +14,15 @@ Item {
     property string title: "" // 标题，可不填
     property var origin: undefined // 起源参数（静态）
     property bool advanced: false // true时是高级选项
+    property bool condVisible: (configs && configs.valueVersion >= 0) ? configs.isVisible(key) : true
+    property bool isShown: condVisible && !(advanced && !configs.advanced)
 
     anchors.left: parent.left
     anchors.right: parent.right
     clip: true
-    // 这个选项是高级选项，且设置页未开启高级模式，则高度为0隐藏
-    height: (advanced&&!configs.advanced) ? 0 : (size_.line + size_.spacing)
-    visible: !(advanced&&!configs.advanced)
+    // 不满足条件显隐或高级选项未开启高级模式时，高度为0隐藏
+    height: isShown ? (size_.line + size_.spacing * 1.4) : 0
+    visible: isShown
 
     // 初始化
     Component.onCompleted: {

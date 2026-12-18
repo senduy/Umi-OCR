@@ -4,6 +4,7 @@
 
 import os
 import time
+import threading
 
 from umi_log import logger
 from .page import Page  # 页基类
@@ -59,6 +60,27 @@ class BatchDOC(Page):
         self._pauseMsnID = ""
         MissionDOC.resumeMissionList(self._msnID)
 
+    # 异步测试 VLM 地址自动识别与连通性（避免阻塞 UI 线程）
+    def testVlmConnection(self, url, apiKey="", model="", timeout=15):
+        def _run():
+            try:
+                from ..ocr.vlm_client import test_vlm_connection
+
+                t = min(max(int(timeout or 15), 5), 30)
+                res = test_vlm_connection(url, apiKey, model, timeout=t)
+            except Exception as e:
+                res = {
+                    "ok": False,
+                    "endpoint": "",
+                    "kind_label": "检测异常",
+                    "protocol": "",
+                    "models": [],
+                    "message": str(e),
+                }
+            self.callQmlInMain("onVlmTestResult", res)
+
+        threading.Thread(target=_run, daemon=True).start()
+
     # 初始化输出器列表。成功返回两个输出器列表 output 。失败返回 "失败信息"
     def _initOutputList(self, argd, path, pageRange, pageCount, password=""):
         # =============== 提取输出路径 outputDir, outputDirName ===============
@@ -113,6 +135,7 @@ class BatchDOC(Page):
             "ignoreBlank": argd["mission.ignoreBlank"],  # 忽略空白文件
             "originPath": path,  # 原始文件名
             "password": password,  # 文档密码
+            "stripOldOcrText": bool(argd.get("doc.stripOldOcrText", True)),  # 清理旧隐形文字层
         }
 
         # =============== 实例化输出器对象 ===============

@@ -46,6 +46,12 @@ Button {
         )
         border.width: borderWidth
         border.color: borderColor
+        Behavior on color {
+            enabled: qmlapp.enabledEffect
+            ColorAnimation {
+                duration: 120
+            }
+        }
     }
     MouseArea {
         id: mouseArea

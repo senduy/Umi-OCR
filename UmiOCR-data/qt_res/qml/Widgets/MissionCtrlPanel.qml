@@ -76,8 +76,11 @@ Item {
                 visible: state_ === "stop" && !isWaiting
                 anchors.fill: parent
                 bold_: true
-                bgColor_: theme.coverColor1
+                textColor_: theme.specialTextColor
+                bgColor_: theme.specialBgColor
                 bgHoverColor_: theme.coverColor2
+                borderWidth: 1
+                borderColor: theme.specialTextColor
                 text_: qsTr("开始任务")
                 onClicked: {
                     if(isWaiting) return
@@ -267,9 +270,11 @@ Item {
             anchors.bottom: parent.bottom
             anchors.left: parent.left
             anchors.right: parent.right
-            anchors.bottomMargin: size_.line * 0.1
-            height: size_.line * 0.5
-            highlightColor: missionCtrl.state_==="run"?theme.yesColor:theme.coverColor4
+            anchors.bottomMargin: size_.line * 0.12
+            height: size_.line * 0.45
+            highlightColor: missionCtrl.state_==="run" ? theme.specialTextColor : (
+                missionCtrl.msnAllNum > 0 && missionCtrl.msnNowNum >= missionCtrl.msnAllNum ? theme.yesColor : theme.coverColor4
+            )
             color: theme.bgColor
             percent: 0
         }

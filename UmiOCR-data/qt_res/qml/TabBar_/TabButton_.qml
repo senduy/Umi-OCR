@@ -73,19 +73,44 @@ Button {
     // 按钮背景
     background: Rectangle {
         anchors.fill: parent
-        
+        anchors.topMargin: parent.checked ? 2 : 4
+        radius: parent.checked ? size_.btnRadius : 0
+
         color: parent.checked ? theme.bgColor : (
             parent.hovered ? theme.coverColor1 : "#00000000"
         )
 
+        // 底部平齐遮盖条，使选中页签与下方内容区自然融为一体
+        Rectangle {
+            visible: parent.parent.checked
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: size_.btnRadius
+            color: theme.bgColor
+        }
+
+        // 顶部/底部强调指示条
+        Rectangle {
+            visible: parent.parent.checked
+            height: 2.5
+            radius: 2
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: size_.spacing * 1.4
+            anchors.rightMargin: size_.spacing * 1.4
+            color: theme.specialTextColor
+        }
+
         // 侧边小条
-        Rectangle{
+        Rectangle {
             visible: !parent.parent.checked
-            height: size_.line
+            height: size_.line * 0.9
             width: 1
             anchors.verticalCenter: parent.verticalCenter
             anchors.right: parent.right
-            color: theme.coverColor4
+            color: theme.coverColor2
         }
 
         // 边缘阴影
@@ -138,34 +163,7 @@ Button {
     }
 
 
-    // 选中时的放大动画
-    property bool enabledAni: false // true是允许动画
+    // 选中状态标记（去除生硬放大回弹，保持干净利落的现代切换）
+    property bool enabledAni: false
     property bool runAni: false
-    Timer { // 计时器，保证初始化的一段时间内不允许动画
-        running: true
-        interval: 300
-        onTriggered: enabledAni=true
-    }
-    onCheckedChanged: {
-        if(enabledAni) runAni = checked
-    }
-    SequentialAnimation{ // 串行动画
-        running: qmlapp.enabledEffect && runAni
-        // 动画1：放大
-        NumberAnimation{
-            target: btn
-            property: "scale"
-            to: 1.2
-            duration: 80
-            easing.type: Easing.OutCubic
-        }
-        // 动画2：缩小
-        NumberAnimation{
-            target: btn
-            property: "scale"
-            to: 1
-            duration: 150
-            easing.type: Easing.InCubic
-        }
-    }
 }
