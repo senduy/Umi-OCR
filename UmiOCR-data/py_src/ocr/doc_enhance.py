@@ -81,7 +81,9 @@ def auto_enhance_scan_rgb(img):
     if total <= 0:
         return rgb
 
-    # 计算 2% 和 98% 分位亮度
+    # 计算 0.5%、50% 和 98% 分位亮度
+    # 注：清晰白底黑字的稀疏公文（墨迹占比常不足 2%）若使用 2% 分位，p2 会被白底拉高到 60~100，
+    # 误触发 autocontrast + 强锐化，破坏细宋体笔画导致 PP-OCRv5 等模型吞字或漏数字。
     def _percentile(frac):
         target = total * frac
         acc = 0
@@ -91,18 +93,23 @@ def auto_enhance_scan_rgb(img):
                 return idx
         return 255
 
-    p2 = _percentile(0.02)
+    p05 = _percentile(0.005)
+    p50 = _percentile(0.50)
     p98 = _percentile(0.98)
-    dyn = p98 - p2
+    dyn = p98 - p05
 
     # 空白页或纯色页直接跳过
     if dyn < 12:
         return rgb
 
-    # 仅在明显灰暗/低对比度/底色偏灰时做自适应拉伸 + 轻度非锐化掩模
-    if dyn < 185 or p2 > 38 or p98 < 220:
-        rgb = ImageOps.autocontrast(rgb, cutoff=(1, 1))
-        rgb = rgb.filter(ImageFilter.UnsharpMask(radius=1.1, percent=115, threshold=4))
+    is_dark_or_gray_bg = p98 < 220 or p50 < 215
+    is_faded_ink = p05 > 95 or dyn < 145
+    if is_dark_or_gray_bg or is_faded_ink:
+        rgb = ImageOps.autocontrast(rgb, cutoff=(0.5, 1))
+        if is_dark_or_gray_bg:
+            rgb = rgb.filter(
+                ImageFilter.UnsharpMask(radius=0.8, percent=70, threshold=6)
+            )
     return rgb
 
 

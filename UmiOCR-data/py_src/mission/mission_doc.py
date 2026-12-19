@@ -180,6 +180,7 @@ class _MissionDocClass(Mission):
                         local_only=bool(argd.get("doc.vlm.localOnly", True)),
                         prompt_scene=str(argd.get("doc.vlm.promptScene", "gov") or "gov"),
                         custom_prompt=str(argd.get("doc.vlm.customPrompt", "") or ""),
+                        disable_thinking=bool(argd.get("doc.vlm.disableThinking", False)),
                     )
                     logger.info(
                         f"已启用 VLM 视觉增强：{msnInfo['vlm'].url_info['kind_label']} -> {msnInfo['vlm'].endpoint}"

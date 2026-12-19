@@ -10,6 +10,7 @@ Configs {
     signal clickIgnoreArea() // 打开忽略区域
     signal clickTestVlm() // 检测 VLM 地址识别与连通性
     signal clickApplyGovPreset() // 一键套用政务公文防泄密预设
+    signal clickApplyArchivePreset() // 一键套用扫描档案加工预设
 
     configDict: {
         // OCR参数
@@ -51,6 +52,12 @@ Configs {
                     {
                         "text": qsTr("一键套用：政务公文防泄密"),
                         "onClicked": clickApplyGovPreset,
+                        "textColorKey": "specialTextColor",
+                        "bgColorKey": "specialBgColor",
+                    },
+                    {
+                        "text": qsTr("一键套用：档案扫描直出"),
+                        "onClicked": clickApplyArchivePreset,
                         "textColorKey": "specialTextColor",
                         "bgColorKey": "specialBgColor",
                     },
@@ -190,6 +197,11 @@ Configs {
                     "max": 16,
                     "advanced": true,
                 },
+                "disableThinking": {
+                    "title": qsTr("关闭思考模式（Qwen4 等）"),
+                    "default": false,
+                    "toolTip": qsTr("适配 Qwen3/4、vLLM、SGLang 等默认开启思考的视觉模型：OpenAI 兼容请求传入 reasoning_effort=\"off\"，Ollama 传入 think=false，大幅提速并避免整页校对因思考耗尽 token 失败。普通非思考接口若报 400 请保持关闭。"),
+                },
                 "testBtns": {
                     "title": qsTr("地址与连通性"),
                     "btnsList": [
@@ -283,6 +295,43 @@ Configs {
                 "title": qsTr("忽略空白页"),
                 "toolTip": qsTr("若某一页没有文字或识别失败，也不会输出错误提示信息"),
                 "default": true,
+            },
+            "archive": {
+                "title": qsTr("扫描图像档案 / 格式转换"),
+                "type": "group",
+                "enabledFold": true,
+                "fold": false,
+
+                "outputSinglePdf": {
+                    "title": qsTr("同时保留纯图 PDF（2.PDF）"),
+                    "default": false,
+                    "toolTip": qsTr("拖入 JPG/TIF 扫描文件夹时，保留无损直嵌合并的单层纯图 PDF。若同时勾选双层 PDF 且开启干净 .pdf 后缀，将自动分入 纯图PDF/ 与 双层PDF/ 子目录防覆盖。"),
+                },
+                "outputMultiTiff": {
+                    "title": qsTr("同时导出多页 TIFF"),
+                    "default": false,
+                    "toolTip": qsTr("将每个扫描文件夹内的 JPG/TIF 按自然页码顺序合并导出为多页 TIFF（若取消勾选所有 OCR 输出格式，则仅执行纯格式转换）。"),
+                },
+                "tiffCompression": {
+                    "title": qsTr("多页 TIFF 压缩方式"),
+                    "default": "tiff_lzw",
+                    "visibleWhen": "mission.archive.outputMultiTiff",
+                    "optionsList": [
+                        ["tiff_lzw", qsTr("无损 LZW（推荐通用）")],
+                        ["tiff_adobe_deflate", qsTr("无损 Deflate（体积更小）")],
+                        ["jpeg", qsTr("JPEG-in-TIFF（最紧凑/有损）")],
+                    ],
+                },
+                "cleanPdfName": {
+                    "title": qsTr("双层 PDF 直接用 .pdf 后缀"),
+                    "default": false,
+                    "toolTip": qsTr("勾选后输出 原名.pdf 而非 原名.layered.pdf。若输出路径与源 PDF 冲突，将自动回退为 .layered.pdf 防止覆盖原件。"),
+                },
+                "keepSubDir": {
+                    "title": qsTr("输出到指定目录时保留子目录"),
+                    "default": false,
+                    "toolTip": qsTr("批量递归拖入多层扫描根目录且保存到指定目录时，保留相对目录结构。"),
+                },
             },
         },
 

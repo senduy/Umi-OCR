@@ -12,12 +12,14 @@ from typing import List
 from ..event_bus.pubsub_service import PubSubService  # 发布事件
 from ..mission.mission_doc import MissionDOC, DocSuf
 from ..mission.mission_ocr import ImageSuf
+from . import archive_builder
 from umi_log import logger
 
 
 FileSuf = {  # 合法文件后缀
     "image": ImageSuf,
     "doc": DocSuf,
+    "doc_or_archive": DocSuf + ImageSuf,
 }
 
 
@@ -89,6 +91,26 @@ def asynFindFiles(
 
     if not updateKey:  # 如果没有刷新事件，则刷新间隔为无穷大
         updateTime = float("inf")
+    if sufType == "doc_or_archive":
+        lastTime = 0
+
+        def _archive_update(cnt, fp):
+            nonlocal lastTime
+            now = time.time()
+            if now - lastTime > updateTime:
+                PubSubService.publish(updateKey, cnt, fp)
+                lastTime = now
+
+        results = archive_builder.discover_archive_and_docs(
+            paths,
+            DocSuf,
+            ImageSuf,
+            isRecurrence,
+            get_doc_info_fn=MissionDOC.getDocInfo,
+            update_cb=_archive_update if updateKey else None,
+        )
+        PubSubService.publish(completeKey, results)
+        return
     filePaths = []
     lastTime = 0  # 上一次update事件的时间
 

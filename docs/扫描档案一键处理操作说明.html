@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Umi-OCR 扫描档案一键处理操作说明（v2.1.5-dev_20261219）</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --surface: #ffffff;
+    --surface-soft: #f8fafc;
+    --text: #1e293b;
+    --muted: #526074;
+    --border: #e2e8f0;
+    --primary: #0f6cbd;
+    --primary-soft: #ebf4fc;
+    --accent: #0d9488;
+    --accent-soft: #ecfbf8;
+    --warn: #b45309;
+    --warn-soft: #fff8eb;
+    --warn-border: #f4d69c;
+    --ok: #15803d;
+    --ok-soft: #effaf2;
+    --danger: #b91c1c;
+    --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
+    --radius: 14px;
+    --mono: "Cascadia Code", "Consolas", "Microsoft YaHei Mono", ui-monospace, monospace;
+    --sans: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Segoe UI", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.65;
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Header */
+  .hero {
+    background: linear-gradient(135deg, #0b4f8c 0%, #0f6cbd 52%, #0d9488 100%);
+    color: #fff;
+    padding: 40px 24px 36px;
+    position: relative;
+    overflow: hidden;
+  }
+  .hero::after {
+    content: "";
+    position: absolute;
+    right: -80px;
+    top: -80px;
+    width: 280px;
+    height: 280px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.08);
+    pointer-events: none;
+  }
+  .hero-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    position: relative;
+    z-index: 1;
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.16);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    font-size: 12.5px;
+    font-weight: 500;
+    letter-spacing: 0.2px;
+  }
+  .hero h1 {
+    margin: 0 0 10px;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: -0.3px;
+  }
+  .hero p {
+    margin: 0;
+    font-size: 15.5px;
+    opacity: 0.93;
+    max-width: 720px;
+  }
+  .hero-actions {
+    margin-top: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 600;
+    border: none;
+    cursor: pointer;
+    text-decoration: none;
+    transition: transform 0.12s ease, background 0.15s ease;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn-light { background: #fff; color: #0b4f8c; }
+  .btn-ghost {
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+  }
+  .btn-ghost:hover { background: rgba(255, 255, 255, 0.22); }
+
+  /* Sticky nav */
+  .nav-bar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .nav-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 20px;
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .nav-inner::-webkit-scrollbar { display: none; }
+  .nav-inner a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 13.5px;
+    font-weight: 500;
+    padding: 13px 12px;
+    white-space: nowrap;
+    border-bottom: 2px solid transparent;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .nav-inner a:hover {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+  }
+
+  /* Layout */
+  .container {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 26px 20px 60px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 24px 26px;
+    box-shadow: var(--shadow);
+    scroll-margin-top: 64px;
+  }
+  .card-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 16px;
+    font-size: 19px;
+    font-weight: 700;
+    color: #0f172a;
+  }
+  .step-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--primary);
+    background: var(--primary-soft);
+    flex-shrink: 0;
+  }
+  .subtitle {
+    margin: -8px 0 16px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+
+  /* Feature strip */
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 860px) {
+    .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-3, .grid-2 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 520px) {
+    .grid-4 { grid-template-columns: 1fr; }
+    .card { padding: 18px; }
+    .hero h1 { font-size: 22px; }
+  }
+
+  .feat {
+    background: var(--surface-soft);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+  }
+  .feat strong {
+    display: block;
+    font-size: 14.5px;
+    margin-bottom: 4px;
+    color: #0f172a;
+  }
+  .feat span {
+    font-size: 13px;
+    color: var(--muted);
+    display: block;
+    line-height: 1.5;
+  }
+  .feat-tag {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 6px;
+    margin-bottom: 8px;
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+  .feat-tag.teal { background: var(--accent-soft); color: var(--accent); }
+  .feat-tag.green { background: var(--ok-soft); color: var(--ok); }
+
+  /* Flowchart */
+  .flow {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr auto 1fr;
+    align-items: center;
+    gap: 12px;
+    margin-top: 18px;
+    padding: 18px;
+    background: linear-gradient(180deg, #f8fbff 0%, #f4f8fc 100%);
+    border: 1px solid #dbeafe;
+    border-radius: 12px;
+  }
+  .flow-box {
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 14px 16px;
+    text-align: center;
+  }
+  .flow-box.highlight {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(15, 108, 189, 0.08);
+  }
+  .flow-box .label {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--primary);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    margin-bottom: 4px;
+  }
+  .flow-box .name {
+    font-size: 15px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 3px;
+  }
+  .flow-box .desc {
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .flow-arrow {
+    color: var(--primary);
+    font-size: 22px;
+    font-weight: 700;
+    text-align: center;
+    user-select: none;
+  }
+  @media (max-width: 780px) {
+    .flow { grid-template-columns: 1fr; }
+    .flow-arrow { transform: rotate(90deg); line-height: 1; }
+  }
+
+  /* Steps */
+  .step-card {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 20px;
+    background: #fff;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--primary);
+  }
+  .step-num b {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .step-card h3 {
+    margin: 2px 0;
+    font-size: 16px;
+    color: #0f172a;
+  }
+  .step-card p {
+    margin: 0;
+    font-size: 13.5px;
+    color: var(--muted);
+  }
+  .ui-pill {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 6px;
+    background: var(--primary-soft);
+    color: #0b4f8c;
+    border: 1px solid #bfdbfe;
+    font-size: 12.5px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .ui-pill.teal {
+    background: var(--accent-soft);
+    color: #0f766e;
+    border-color: #99f6e4;
+  }
+  code {
+    font-family: var(--mono);
+    font-size: 12.8px;
+    background: #f1f5f9;
+    color: #0f172a;
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid #e2e8f0;
+  }
+
+  /* Directory tree */
+  .tree-box {
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 12px;
+    padding: 16px 20px;
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.75;
+    overflow-x: auto;
+    white-space: pre;
+    margin: 0;
+  }
+  .tree-box .dir { color: #7dd3fc; font-weight: 600; }
+  .tree-box .file { color: #f8fafc; }
+  .tree-box .comment { color: #94a3b8; }
+  .tree-box .ok { color: #86efac; }
+
+  /* Tabs */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-soft);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: var(--sans);
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { border-color: var(--primary); color: var(--primary); }
+  .tab-btn.active {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .tab-note {
+    margin: 10px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  /* Preset chips */
+  .preset-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 18px;
+    margin-top: 12px;
+  }
+  @media (max-width: 680px) { .preset-grid { grid-template-columns: 1fr; } }
+  .preset-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--ok-soft);
+    border: 1px solid #bbf7d0;
+    border-radius: 8px;
+    font-size: 13.5px;
+  }
+  .preset-item .ck {
+    color: var(--ok);
+    font-weight: 800;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+  .preset-item span small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  /* Callouts */
+  .callout {
+    padding: 13px 16px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    margin-top: 14px;
+    border: 1px solid transparent;
+  }
+  .callout.info {
+    background: var(--primary-soft);
+    border-color: #bfdbfe;
+    color: #1e3a5f;
+  }
+  .callout.warn {
+    background: var(--warn-soft);
+    border-color: var(--warn-border);
+    color: #78350f;
+  }
+  .callout strong { font-weight: 700; }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin-top: 8px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th {
+    background: var(--surface-soft);
+    color: #334155;
+    font-weight: 700;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  tbody tr:hover { background: #f8fafc; }
+  .pill-ok {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .pill-warn {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-weight: 600;
+    font-size: 12px;
+  }
+  .pill-bad {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: #fef2f2;
+    color: var(--danger);
+    font-weight: 600;
+    font-size: 12px;
+  }
+
+  /* Rules list */
+  .clean-list {
+    margin: 0;
+    padding-left: 20px;
+    font-size: 14px;
+    color: #334155;
+  }
+  .clean-list li { margin-bottom: 8px; }
+  .clean-list li:last-child { margin-bottom: 0; }
+
+  /* Accordion FAQ */
+  .faq { display: flex; flex-direction: column; gap: 10px; }
+  details {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface-soft);
+    padding: 0;
+    overflow: hidden;
+    transition: background 0.15s;
+  }
+  details[open] { background: #fff; border-color: #cbd5e1; }
+  summary {
+    cursor: pointer;
+    padding: 13px 16px;
+    font-weight: 600;
+    font-size: 14.5px;
+    color: #0f172a;
+    list-style: none;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  summary::-webkit-details-marker { display: none; }
+  summary::after {
+    content: "+";
+    font-size: 18px;
+    color: var(--primary);
+    font-weight: 400;
+    line-height: 1;
+    transition: transform 0.15s;
+  }
+  details[open] summary::after { content: "−"; }
+  .faq-body {
+    padding: 0 16px 14px;
+    font-size: 13.8px;
+    color: var(--muted);
+    border-top: 1px solid #f1f5f9;
+    padding-top: 12px;
+  }
+  .faq-body p { margin: 0 0 8px; }
+  .faq-body p:last-child { margin-bottom: 0; }
+
+  /* Footer */
+  footer {
+    text-align: center;
+    color: var(--muted);
+    font-size: 12.5px;
+    padding: 8px 16px 36px;
+  }
+
+  /* Print styles */
+  @media print {
+    body { background: #fff; font-size: 12.5px; }
+    .hero { background: #0f6cbd !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; padding: 20px; }
+    .nav-bar, .hero-actions, .tab-btn:not(.active) { display: none !important; }
+    .card { box-shadow: none; break-inside: avoid; padding: 16px; }
+    .container { padding: 12px 0; gap: 14px; }
+    details { break-inside: avoid; }
+    details .faq-body { display: block !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="badges">
+      <span class="badge">Umi-OCR v2.1.5-dev_20261219</span>
+      <span class="badge">纯离线运行 · 零外发</span>
+      <span class="badge">支持 JPG / TIF / PDF</span>
+    </div>
+    <h1>扫描档案一键处理操作说明</h1>
+    <p>把装有扫描图片的文件夹直接拖进「批量文档」，点一下预设，即可批量生成 <strong>无损纯图 PDF</strong>、<strong>双层可搜索 PDF</strong> 和可选的 <strong>多页 TIFF</strong>。</p>
+    <div class="hero-actions">
+      <a class="btn btn-light" href="#quickstart">直接看 3 步操作</a>
+      <a class="btn btn-ghost" href="#output-preview">看输出目录效果</a>
+      <button class="btn btn-ghost" type="button" onclick="window.print()">打印 / 存为 PDF</button>
+    </div>
+  </div>
+</header>
+
+<nav class="nav-bar" aria-label="章节导航">
+  <div class="nav-inner">
+    <a href="#overview">核心能力</a>
+    <a href="#prepare">目录准备</a>
+    <a href="#quickstart">3步一键完成</a>
+    <a href="#output-preview">输出目录效果</a>
+    <a href="#tiff">多页 TIFF / 纯转换</a>
+    <a href="#benchmark">实测对比</a>
+    <a href="#advanced">提速与 Qwen4</a>
+    <a href="#faq">常见问题</a>
+  </div>
+</nav>
+
+<main class="container">
+
+  <!-- 1. Overview -->
+  <section id="overview" class="card">
+    <h2 class="card-title"><span class="step-icon">★</span>核心能力与流程一览</h2>
+    <p class="subtitle">无需再用 Acrobat 或 PDF24 分步手工转换，一个入口跑完整条档案数字化链路。</p>
+
+    <div class="grid-4">
+      <div class="feat">
+        <span class="feat-tag">直接吃图</span>
+        <strong>支持多格式与多页 TIF</strong>
+        <span>直接拖入 JPG / JPEG / TIF / TIFF / PNG / BMP / WebP 或文件夹，多页 TIFF 自动拆帧计数。</span>
+      </div>
+      <div class="feat">
+        <span class="feat-tag green">体积不膨胀</span>
+        <strong>原图字节流无损直嵌</strong>
+        <span>JPG 不经二次重编码，生成双层 PDF 体积仅约原图 1.04×~1.08×（告别 PDF24 翻倍）。</span>
+      </div>
+      <div class="feat">
+        <span class="feat-tag teal">红章/公文优化</span>
+        <strong>去红章 + 六角括号纠偏</strong>
+        <span>自动过滤压字红章、修复错配发文字号括号，默认稳健 <code>PP-OCRv4</code> 正文零吞字。</span>
+      </div>
+      <div class="feat">
+        <span class="feat-tag">防覆盖安全</span>
+        <strong>干净命名 + 自动护栏</strong>
+        <span>支持输出 <code>原名.pdf</code>（与源 PDF 冲突时自动回退 <code>.layered.pdf</code>），纯离线零泄密。</span>
+      </div>
+    </div>
+
+    <div class="flow" aria-label="处理流程图">
+      <div class="flow-box">
+        <div class="label">Step 1 · 输入</div>
+        <div class="name">JPG / TIF 扫描文件夹</div>
+        <div class="desc">一份档案一个文件夹<br>自动按 1, 2, …, 10 自然排序</div>
+      </div>
+      <div class="flow-arrow">➔</div>
+      <div class="flow-box">
+        <div class="label">Step 2 · 无损合成（可选保留）</div>
+        <div class="name">纯图 PDF / 多页 TIFF</div>
+        <div class="desc">JPG 原样直嵌零压缩损耗<br>TIFF 可选 LZW / Deflate / JPEG</div>
+      </div>
+      <div class="flow-arrow">➔</div>
+      <div class="flow-box highlight">
+        <div class="label">Step 3 · 成品输出</div>
+        <div class="name">双层可搜索 PDF</div>
+        <div class="desc">标准隐形文字层 (render_mode=3)<br>可直接全文搜索、划选与复制</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. Directory Prep -->
+  <section id="prepare" class="card">
+    <h2 class="card-title"><span class="step-icon">1</span>准备扫描目录（无需预先转 PDF）</h2>
+    <div class="grid-2">
+      <div>
+<pre class="tree-box"><span class="dir">扫描总目录/</span>
+  ├── <span class="dir">保密协议/</span>                <span class="comment"># 文件夹名 = 输出 PDF 文件名</span>
+  │     └── <span class="file">保密协议.jpg</span>
+  └── <span class="dir">项目合同/</span>                <span class="comment"># 组内 5 张图自动合成 1 份 5 页 PDF</span>
+        ├── <span class="file">1.jpg</span>
+        ├── <span class="file">2.jpg</span>
+        ├── <span class="file">…</span>
+        └── <span class="file">10.jpg</span>             <span class="comment"># 自然排序：排在 2.jpg 之后</span></pre>
+      </div>
+      <div>
+        <ul class="clean-list">
+          <li><strong>分组规则</strong>：每个包含图片的文件夹视为 <strong>1 份档案</strong>，最终文件名默认取文件夹名。</li>
+          <li><strong>自然页码排序</strong>：组内自动识别数字顺序（<code>1.jpg, 2.jpg, …, 10.jpg</code>），不会把第 10 页排到第 2 页前面。</li>
+          <li><strong>散图也支持</strong>：如果直接拖入单张图片（而非文件夹），每张图片单独生成 1 份文件，取图片原文件名。</li>
+          <li><strong>支持混合拖入</strong>：同一批里既有扫描图片文件夹、也有现成 PDF 或多页 TIFF，软件会统一识别并排队处理。</li>
+          <li><strong>原目录干净</strong>：当保存到“文档原目录”时，生成文件放在档案文件夹<strong>外侧</strong>，不会混进原始图片里。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Quick Start -->
+  <section id="quickstart" class="card">
+    <h2 class="card-title"><span class="step-icon">2</span>3 步一键生成双层 PDF</h2>
+    <p class="subtitle">首次点击预设后设置会自动记住，后续每次只需拖入文件夹、点「开始」。</p>
+
+    <div class="grid-3">
+      <div class="step-card">
+        <div class="step-num"><b>1</b>进入功能页</div>
+        <h3>打开「批量文档」</h3>
+        <p>启动 <code>Umi-OCR.exe</code>，在左侧或顶部标签栏进入 <span class="ui-pill">批量文档</span> 页面。</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num"><b>2</b>一键配齐参数</div>
+        <h3>点击档案扫描直出预设</h3>
+        <p>在右侧 <strong>设置 → 文档处理 → 快捷预设</strong> 点击：<br>
+          <span class="ui-pill teal">一键套用：档案扫描直出</span>
+        </p>
+        <p style="font-size:12.5px;">（若仅处理现成 PDF，也可点 <span class="ui-pill">一键套用：政务公文防泄密</span>）</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num"><b>3</b>拖入并开跑</div>
+        <h3>拖入根目录点「开始」</h3>
+        <p>按需把“保存到”改为<strong>指定目录</strong>，直接把 <code>扫描总目录</code> 拖进左侧表格，点击 <span class="ui-pill">开始</span>。</p>
+      </div>
+    </div>
+
+    <h3 style="margin:20px 0 6px;font-size:14.5px;color:#334155;">点击「一键套用：档案扫描直出」后会自动开启以下配置：</h3>
+    <div class="preset-grid">
+      <div class="preset-item"><span class="ck">✓</span><span><strong>简体中文 (PP-OCRv4)</strong><small>印刷体/细宋体零吞字、零日文乱码</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>整页强制 OCR · 300 DPI</strong><small>清晰保留小字与标点细节</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>离线 CPU 精度增强</strong><small>已修复稀疏白底公文误锐化问题</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>去除红色印章干扰</strong><small>恢复公章/骑缝章下方压住的黑字</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>公文格式自动纠偏 + 清理旧隐藏层</strong><small>修复错配六角括号，防止双层叠字</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>递归子文件夹 + 文件名 <code>%name</code></strong><small>按档案文件夹名直接生成干净文件名</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>同时保留纯图 PDF（2.PDF）</strong><small>同步留存无损原图 PDF 存档</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>双层 PDF 直接用 <code>.pdf</code> 后缀</strong><small>自动分目录防同名覆盖</small></span></div>
+    </div>
+  </section>
+
+  <!-- 4. Interactive Output Tree -->
+  <section id="output-preview" class="card">
+    <h2 class="card-title"><span class="step-icon">3</span>不同勾选组合的输出目录效果</h2>
+    <p class="subtitle">点击下方模式标签，预览实际会生成的文件结构：</p>
+
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" type="button" data-tab="t1">默认预设：纯图PDF + 双层PDF</button>
+      <button class="tab-btn" type="button" data-tab="t2">三合一：再加多页 TIFF</button>
+      <button class="tab-btn" type="button" data-tab="t3">只要双层 PDF</button>
+      <button class="tab-btn" type="button" data-tab="t4">纯格式转换（不跑 OCR）</button>
+    </div>
+
+    <div id="t1" class="tab-panel active">
+<pre class="tree-box"><span class="dir">输出目录/</span>
+  ├── <span class="dir">纯图PDF/</span>                 <span class="comment"># 对应原来的 2.PDF，无损直嵌</span>
+  │     ├── <span class="ok">保密协议.pdf</span>
+  │     └── <span class="ok">项目合同.pdf</span>
+  └── <span class="dir">双层PDF/</span>                 <span class="comment"># 对应原来的 3.双层PDF，可搜索复制</span>
+        ├── <span class="ok">保密协议.pdf</span>
+        └── <span class="ok">项目合同.pdf</span></pre>
+      <p class="tab-note">同时勾选「同时保留纯图 PDF」+「layered.pdf」+「双层 PDF 直接用 .pdf 后缀」时，软件会自动分入 <code>纯图PDF/</code> 与 <code>双层PDF/</code> 两个子目录，不会同名覆盖。</p>
+    </div>
+
+    <div id="t2" class="tab-panel">
+<pre class="tree-box"><span class="dir">输出目录/</span>
+  ├── <span class="dir">纯图PDF/</span>
+  │     ├── <span class="ok">保密协议.pdf</span>
+  │     └── <span class="ok">项目合同.pdf</span>
+  ├── <span class="dir">双层PDF/</span>
+  │     ├── <span class="ok">保密协议.pdf</span>
+  │     └── <span class="ok">项目合同.pdf</span>
+  └── <span class="dir">多页TIFF/</span>                <span class="comment"># 300 DPI 多帧 TIFF（默认无损 LZW）</span>
+        ├── <span class="ok">保密协议.tif</span>
+        └── <span class="ok">项目合同.tif</span></pre>
+      <p class="tab-note">在【批量任务 → 扫描图像档案 / 格式转换】中额外勾选「同时导出多页 TIFF」即可一次全部产出。</p>
+    </div>
+
+    <div id="t3" class="tab-panel">
+<pre class="tree-box"><span class="dir">输出目录/</span>
+  ├── <span class="ok">保密协议.pdf</span>             <span class="comment"># 干净 .pdf 后缀（临时纯图 PDF 自动清理）</span>
+  └── <span class="ok">项目合同.pdf</span></pre>
+      <p class="tab-note">在预设基础上<strong>取消勾选</strong>「同时保留纯图 PDF（2.PDF）」，成品直接落在输出根目录，临时合并的中间 PDF 会在识别完成后自动删除。</p>
+    </div>
+
+    <div id="t4" class="tab-panel">
+<pre class="tree-box"><span class="dir">输出目录/</span>
+  ├── <span class="ok">保密协议.pdf</span>             <span class="comment"># 仅勾选“同时保留纯图 PDF”时生成</span>
+  ├── <span class="ok">项目合同.pdf</span>
+  ├── <span class="ok">保密协议.tif</span>             <span class="comment"># 仅勾选“同时导出多页 TIFF”时生成</span>
+  └── <span class="ok">项目合同.tif</span></pre>
+      <p class="tab-note">取消勾选【保存文件类型】下的<strong>全部 OCR 项</strong>（如 layered.pdf），只保留图像转换选项，即可秒级完成纯格式转换，不启动 OCR 引擎。</p>
+    </div>
+  </section>
+
+  <!-- 5. TIFF -->
+  <section id="tiff" class="card">
+    <h2 class="card-title"><span class="step-icon">4</span>多页 TIFF 压缩方式怎么选？</h2>
+    <p class="subtitle">位置：右侧【设置 → 批量任务 → 扫描图像档案 / 格式转换】</p>
+    <div class="grid-3">
+      <div class="feat">
+        <span class="feat-tag">推荐默认</span>
+        <strong>无损 LZW</strong>
+        <span>档案系统与 Windows / Photoshop 兼容性最好，画质 100% 无损。</span>
+      </div>
+      <div class="feat">
+        <span class="feat-tag teal">更省空间</span>
+        <strong>无损 Deflate</strong>
+        <span>同样 100% 无损，在 5 页合同样本上比 LZW 约小 7% 左右。</span>
+      </div>
+      <div class="feat">
+        <span class="feat-tag green">体积最小</span>
+        <strong>JPEG-in-TIFF</strong>
+        <span>有损压缩，适合彩色档案归档；黑白 1-bit 页面会自动转灰度保存。</span>
+      </div>
+    </div>
+    <div class="callout info">
+      <strong>提示：</strong>若拖入多层嵌套根目录并保存到“指定目录”，可勾选<strong>【输出到指定目录时保留子目录】</strong>，输出会保持原本的相对目录层级。
+    </div>
+  </section>
+
+  <!-- 6. Benchmark -->
+  <section id="benchmark" class="card">
+    <h2 class="card-title"><span class="step-icon">5</span>实测效果对比（基于本次样本）</h2>
+    <p class="subtitle">对比样本：<code>保密协议</code>（1 页，细宋体 + 红章）与 <code>项目合同</code>（5 页，表格 + 骑缝章 + 手写姓名/手机号），全部 300 DPI。</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>方案</th>
+            <th>合同输出体积</th>
+            <th>保密协议（1 页）</th>
+            <th>项目合同（5 页）</th>
+            <th>主要特点</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>对方原样（PDF24）</strong></td>
+            <td>3,565 KB（<span class="pill-bad">1.88×</span>）</td>
+            <td>12/19</td>
+            <td>2/20</td>
+            <td>体积膨胀近一倍；红章压字大面积丢失，手写手机号乱码</td>
+          </tr>
+          <tr>
+            <td><strong>本版默认纯离线（PP-OCRv4）</strong></td>
+            <td><strong>1,974 KB</strong>（<span class="pill-ok">1.04×</span>）</td>
+            <td><span class="pill-ok">正文零吞字</span>（17/19）</td>
+            <td>18/20</td>
+            <td>红章区干净、无日文杂符，两处 11 位手写手机号全对，零外发</td>
+          </tr>
+          <tr>
+            <td><strong>纯图 PDF（本版无损合成）</strong></td>
+            <td><strong>1,895 KB</strong>（<span class="pill-ok">0.997×</span>）</td>
+            <td>—</td>
+            <td>—</td>
+            <td>嵌入 JPEG 字节流与原图 100% 一致（比 Acrobat 还小 6 KB），无坏 xref</td>
+          </tr>
+          <tr>
+            <td><strong>进阶：v5 + Qwen4 关思考（lowScore）</strong></td>
+            <td>1,980 KB（<span class="pill-ok">1.04×</span>）</td>
+            <td>17/19（7.9 s）</td>
+            <td><span class="pill-ok">20/20</span>（17.4 s）</td>
+            <td>速度提速 4~6×，连手写姓名“李林华”也修对；已内置防幻觉护栏</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 7. Advanced -->
+  <section id="advanced" class="card">
+    <h2 class="card-title"><span class="step-icon">6</span>大批量提速 &amp; 可选 VLM（Qwen4）增强</h2>
+    <div class="grid-2">
+      <div class="step-card">
+        <h3 style="margin-top:0;">多核并发提速（纯离线）</h3>
+        <p>在【文档处理】勾选 <span class="ui-pill">自动多进程加速</span>。</p>
+        <ul class="clean-list" style="margin-top:6px;">
+          <li>按 CPU 核心数与可用内存自动启动多个本地 OCR 进程并发识别。</li>
+          <li>仍严格按原始页码顺序合成双层 PDF。</li>
+          <li>任务结束、暂停或停止时会自动回收子进程，避免残留占内存。</li>
+        </ul>
+      </div>
+      <div class="step-card">
+        <h3 style="margin-top:0;">可选：接本地/内网 VLM（Qwen4 / glm-ocr）</h3>
+        <ol class="clean-list" style="margin-top:6px;">
+          <li>勾选 <span class="ui-pill">启用 VLM 视觉模型增强</span>，填写 URL、API Key（本地可留空）、模型名。</li>
+          <li>如使用内网 IP（如 <code>192.168.x.x</code>）或外网 API，确认合规后取消勾选<strong>【仅允许本机地址（防泄密）】</strong>。</li>
+          <li>如是默认开启思考的模型（Qwen3/4、vLLM、SGLang），务必勾选 <span class="ui-pill teal">关闭思考模式（Qwen4 等）</span>，避免整页校对因思考耗尽 token 报 502。</li>
+          <li>策略推荐<strong>「疑难行高清重识」</strong>，点<strong>【自动识别 URL 并测试】</strong>确认通过再批量跑。</li>
+        </ol>
+      </div>
+    </div>
+    <div class="callout warn">
+      <strong>注意：</strong>「关闭思考模式」开关默认关闭，以免普通非思考接口因不识别 <code>reasoning_effort="off"</code> 参数而报错（HTTP 400）。接 Qwen4 等推理模型时手动勾选一次即可。
+    </div>
+  </section>
+
+  <!-- 8. FAQ -->
+  <section id="faq" class="card">
+    <h2 class="card-title"><span class="step-icon">?</span>常见问题与注意事项</h2>
+    <div class="faq">
+      <details open>
+        <summary>为什么预设默认用 PP-OCRv4，而不是 PP-OCRv5？</summary>
+        <div class="faq-body">
+          <p>实测验证中，<code>PP-OCRv5_mobile</code> 即使关闭锐化增强、测试多种分辨率与分块策略，在细笔画宋体正文上仍会出现单字吞字（如“进行→进”“工作→作”“双方→双”），且在印章边缘偶发混入日文假名杂符。</p>
+          <p>内置的 <code>PP-OCRv4</code> 在全部组合下均为 <strong>7/7 零吞字</strong>、无假名杂符、红章恢复极稳。如果确实需要多语种识别或搭配 Qwen4 整页校对，仍可在【语言/模型库】下拉框中手动切回 PP-OCRv5。</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>勾选“双层 PDF 直接用 .pdf 后缀”会不小心覆盖我的原 PDF 吗？</summary>
+        <div class="faq-body">
+          <p>不会。程序在写入前会检查输出路径是否与源输入 PDF 完全相同；若发生冲突，会自动回退为 <code>原名.layered.pdf</code> 并在日志里记录警告，绝不会覆盖原件。</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>极潦草的连笔手写签名能 100% 认准吗？</summary>
+        <div class="faq-body">
+          <p>印刷正文、表格、红章压字以及清晰的手写手机号/日期识别率较高；但极潦草的连笔签名（即使接入大模型）仍可能存在多个相似字歧义。涉及归档关键责任人信息时，建议人工复核。</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>处理某些旧 PDF 时日志出现 <code>cannot find object in xref</code> 有影响吗？</summary>
+        <div class="faq-body">
+          <p>无影响。部分由 Adobe Acrobat 生成的旧 PDF 书签中自带不存在对象的悬空引用，PyMuPDF 保存清理时会提示并跳过，不影响最终双层 PDF 正常打开与检索。直接从 JPG/TIF 合并生成 PDF 不会出现该提示。</p>
+        </div>
+      </details>
+
+      <details>
+        <summary>如何确认“只做图片合成，不占用 OCR 算力”？</summary>
+        <div class="faq-body">
+          <p>展开【批量任务 → 保存文件类型】，把 <code>layered.pdf</code>、<code>text.pdf</code>、<code>txt</code> 等 OCR 选项<strong>全部取消勾选</strong>，只勾选「同时保留纯图 PDF」和/或「同时导出多页 TIFF」即可进入纯格式转换模式。</p>
+        </div>
+      </details>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  Umi-OCR v2.1.5-dev_20261219 · 本说明为纯离线单文件 HTML，可直接在任意浏览器打开或打印归档
+</footer>
+
+<script>
+  (function () {
+    var btns = document.querySelectorAll('.tab-btn');
+    var panels = document.querySelectorAll('.tab-panel');
+    btns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var target = btn.getAttribute('data-tab');
+        btns.forEach(function (b) { b.classList.remove('active'); });
+        panels.forEach(function (p) { p.classList.remove('active'); });
+        btn.classList.add('active');
+        var el = document.getElementById(target);
+        if (el) el.classList.add('active');
+      });
+    });
+  })();
+</script>
+</body>
+</html>

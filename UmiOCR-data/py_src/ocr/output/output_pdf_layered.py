@@ -28,7 +28,21 @@ class OutputPdfLayered(Output):
         self.originPath = argd["originPath"]  # 原始文件路径
         self.fileName = argd["outputFileName"]  # 文件名
         self.password = argd["password"]  # 密码
-        self.outputPath = f"{self.dir}/{self.fileName}.layered.pdf"  # 输出路径
+        self.cleanPdfName = bool(argd.get("cleanPdfName", False))
+        ext = ".pdf" if self.cleanPdfName else ".layered.pdf"
+        candidate_path = f"{self.dir}/{self.fileName}{ext}"
+        # 安全保护：禁止覆盖原始输入 PDF，若路径冲突则自动回退为 .layered.pdf
+        if (
+            self.cleanPdfName
+            and self.originPath
+            and os.path.normcase(os.path.abspath(candidate_path))
+            == os.path.normcase(os.path.abspath(self.originPath))
+        ):
+            logger.warning(
+                f"输出路径与源 PDF 冲突，自动回退为 .layered.pdf 防止覆盖原件：{candidate_path}"
+            )
+            candidate_path = f"{self.dir}/{self.fileName}.layered.pdf"
+        self.outputPath = candidate_path  # 输出路径
         self.pdf = None
         self.existentPages = []  # 已处理的页数
         self.isInsertFont = False  # 是否有字体嵌入

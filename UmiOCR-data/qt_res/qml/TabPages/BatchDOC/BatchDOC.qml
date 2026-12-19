@@ -28,24 +28,37 @@ TabPage {
     // ========================= 【逻辑】 =========================
 
     property string msnID: "" // 当前任务ID
+    property var archiveMetaMap: ({}) // 保存图像档案分组元数据，避免 Qt ListModel 对数组字段的兼容风险
 
-    // 异步加载一批文档路径
+    // 异步加载一批文档、图片或扫描文件夹
     function addDocs(paths) {
         if(paths.length <= 0) return
         const isRecurrence = configsComp.getValue("mission.recurrence")
-        qmlapp.asynFilesLoader.run(paths,"doc",isRecurrence,onAddDocs)
+        qmlapp.asynFilesLoader.run(paths,"doc_or_archive",isRecurrence,onAddDocs)
     }
-    // 完毕后，将合法表格加入表格
+    // 完毕后，将合法文档/图像分组加入表格
     function onAddDocs(docs) {
         if(docs.length <= 0) return
         let encryptedCount = 0
+        let archiveMap = archiveMetaMap
         for(let i in docs) {
             const info = docs[i]
+            const isArchive = Boolean(info.is_archive_group)
+            if(isArchive) {
+                archiveMap[info.path] = {
+                    is_archive_group: true,
+                    doc_name: info.doc_name || "",
+                    rel_dir: info.rel_dir || "",
+                    image_paths: info.image_paths || [],
+                }
+            } else {
+                delete archiveMap[info.path]
+            }
             filesTableView.add({
                 // 显示：路径，状态，页范围
                 path: info.path,
                 pages: `${info.page_count}`, // 如果范围为整本，只显示总页数。否则显示 起始-结束
-                state: info.is_encrypted ? qsTr("加密") : "" ,
+                state: info.is_encrypted ? qsTr("加密") : (isArchive ? qsTr("待合成") : ""),
                 // 数据
                 page_count: info.page_count,
                 range_start: 1,
@@ -56,6 +69,7 @@ TabPage {
             })
             if(info.is_encrypted) encryptedCount++
         }
+        archiveMetaMap = archiveMap
         if(encryptedCount > 0) {
             qmlapp.popup.simple(qsTr("%1个加密文档").arg(encryptedCount),
                 qsTr("请点击文件名填写密码"))
@@ -81,12 +95,21 @@ TabPage {
                 return
             }
         }
-        // 第2次遍历：刷新信息
+        // 第2次遍历：刷新信息并挂载图像档案分组元数据
         let allPages = 0 // 页总数
         for(let i = 0; i < fileCount; i++) {
             const d = docs[i]
             allPages += d.range_end - d.range_start + 1
             filesTableView.setProperty(d.path, "state", qsTr("排队"))
+            const meta = archiveMetaMap[d.path]
+            if(meta && meta.is_archive_group) {
+                d.is_archive_group = true
+                d.doc_name = meta.doc_name
+                d.rel_dir = meta.rel_dir
+                d.image_paths = meta.image_paths
+            } else {
+                d.is_archive_group = false
+            }
         }
         // 若tabPanel面板的下标没有变化过，则切换到记录页
         if(tabPanel.indexChangeNum < 2)
@@ -113,8 +136,21 @@ TabPage {
         ctrlPanel.stopFinished()
     }
 
+    // 仅在当前插件存在稳健纯中文模型时切换，避免影响其他插件
+    function preferSteadyChineseModel() {
+        const langMeta = configsComp.originDict && configsComp.originDict["ocr.language"]
+        if(!langMeta || !langMeta.optionsList) return
+        for(let i = 0; i < langMeta.optionsList.length; i++) {
+            if(langMeta.optionsList[i][0] === "简体中文(PP-OCRv4)") {
+                configsComp.setValue("ocr.language", "简体中文(PP-OCRv4)", true, true)
+                return
+            }
+        }
+    }
+
     // 一键套用政务公文防泄密预设（步骤最少，默认纯离线本机闭环）
     function applyGovPreset() {
+        preferSteadyChineseModel()
         configsComp.setValue("doc.extractionMode", "fullPage", true, true)
         configsComp.setValue("doc.dpi", 300, true, true)
         configsComp.setValue("doc.highAccOffline", true, true, true)
@@ -126,7 +162,27 @@ TabPage {
         configsComp.setValue("mission.filesType.pdfLayered", true, true, true)
         qmlapp.popup.simple(
             qsTr("已套用政务公文防泄密模式"),
-            qsTr("300 DPI + 去红章 + 公文纠偏 + 双层PDF + 本机防外泄，拖入PDF即可开始")
+            qsTr("PP-OCRv4 + 300 DPI + 去红章 + 公文纠偏 + 双层PDF + 本机防外泄，拖入PDF即可开始")
+        )
+    }
+
+    // 一键套用扫描档案直出预设（拖入 JPG/TIF 文件夹根目录 → 纯图PDF + 双层PDF，干净原名.pdf）
+    function applyArchivePreset() {
+        preferSteadyChineseModel()
+        configsComp.setValue("doc.extractionMode", "fullPage", true, true)
+        configsComp.setValue("doc.dpi", 300, true, true)
+        configsComp.setValue("doc.highAccOffline", true, true, true)
+        configsComp.setValue("doc.removeRedSeal", true, true, true)
+        configsComp.setValue("doc.stripOldOcrText", true, true, true)
+        configsComp.setValue("doc.govPostFix", true, true, true)
+        configsComp.setValue("mission.recurrence", true, true, true)
+        configsComp.setValue("mission.fileNameFormat", "%name", true, true)
+        configsComp.setValue("mission.filesType.pdfLayered", true, true, true)
+        configsComp.setValue("mission.archive.outputSinglePdf", true, true, true)
+        configsComp.setValue("mission.archive.cleanPdfName", true, true, true)
+        qmlapp.popup.simple(
+            qsTr("已套用档案扫描直出模式"),
+            qsTr("PP-OCRv4 稳健模式：拖入扫描根目录即可按子文件夹自动合成 纯图PDF/ 与 双层PDF/（原名.pdf）")
         )
     }
 
@@ -152,8 +208,16 @@ TabPage {
     function onClickDoc(index) {
         if(ctrlPanel.state_ !== "stop") return
         const info = filesTableView.get(index)
-        if(Object.keys(info).length > 0)
-            previewDoc.show(info)
+        if(Object.keys(info).length <= 0) return
+        const meta = archiveMetaMap[info.path]
+        if(meta && meta.is_archive_group) {
+            qmlapp.popup.simple(
+                qsTr("图像档案分组"),
+                qsTr("%1（共 %2 张图像，点击开始将自动合成处理）").arg(meta.doc_name || path2name(info.path)).arg(meta.image_paths ? meta.image_paths.length : info.page_count)
+            )
+            return
+        }
+        previewDoc.show(info)
     }
 
     // 关闭页面
@@ -235,6 +299,7 @@ TabPage {
     configsComp: BatchDOCConfigs {
         onClickTestVlm: tabPage.testVlm()
         onClickApplyGovPreset: tabPage.applyGovPreset()
+        onClickApplyArchivePreset: tabPage.applyArchivePreset()
     }
 
     // 主区域：可切换双栏面板
@@ -285,9 +350,9 @@ TabPage {
                 ]
                 openBtnText: qsTr("打开文档")
                 clearBtnText: qsTr("清空")
-                defaultTips: qsTr("拖入文档或文件夹")
-                fileDialogTitle: qsTr("请选择文档")
-                fileDialogNameFilters: [qsTr("文档")+" (*.pdf *.xps *.epub *.mobi *.fb2 *.cbz)"]
+                defaultTips: qsTr("拖入文档、图片或扫描文件夹")
+                fileDialogTitle: qsTr("请选择文档或扫描图片")
+                fileDialogNameFilters: [qsTr("文档或图片")+" (*.pdf *.xps *.epub *.mobi *.fb2 *.cbz *.jpg *.jpeg *.jpe *.jfif *.tif *.tiff *.png *.bmp *.webp)"]
                 isLock: ctrlPanel.state_ !== "stop"
                 onAddPaths: {
                     tabPage.addDocs(paths)

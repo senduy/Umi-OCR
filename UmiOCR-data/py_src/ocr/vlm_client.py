@@ -15,6 +15,7 @@
 #    - allLines      : 对全部检测行裁剪高清局部图重识（极模糊/手写/古籍最高精度）
 
 import base64
+import difflib
 import json
 import math
 import re
@@ -128,7 +129,8 @@ def build_line_prompt(model, scene="gov", custom_prompt=""):
             "1. 严格忠实原件，严禁润色、扩写、猜测或擅自改写任何词语。\n"
             "2. 重点核对：六角括号〔〕、发文字号、条文序号、日期、金额符号¥、小数点、百分比、统一社会信用代码、机构/人名/地名。\n"
             "3. 如文字被红色印章覆盖，忽略红章并仅转录下方黑色文字。\n"
-            "4. 仅输出转录后的纯文本本身，不要添加引号、解释、前缀或Markdown。"
+            "4. 保留原件的全角/半角标点与括号样式，严禁无故重复字词或将孤立标点/印章残字扩写为句子。\n"
+            "5. 仅输出转录后的纯文本本身，不要添加引号、解释、前缀或Markdown。"
         )
 
     return (
@@ -149,7 +151,7 @@ def build_proofread_prompt(indexed_lines, scene="gov", custom_prompt=""):
             "金额符号¥与小数点/百分比、统一社会信用代码、机构名称及被红章遮挡的黑字。\n"
             "严格规则：\n"
             "1. 严格忠实原件图像，严禁润色、增删语义或臆造缺失内容。\n"
-            "2. 严禁合并或拆分行，必须保持行号 1 对 1 对应。\n"
+            "2. 严禁合并、拆分或串行替换，必须保持行号 1 对 1 对应；不要将印章残字或孤立标点扩写为正文句子。\n"
             "3. 仅返回有明确错误需要修正的行的 JSON 对象，格式如 {\"2\": \"修正后文本\"}。\n"
             "4. 若全部无误，仅返回 {}。不要输出任何解释或Markdown。\n\n"
             "待校对行：\n" + joined
@@ -390,10 +392,12 @@ def _extract_response_text(resp_json, protocol):
     return ""
 
 
-def _build_vision_payload(model, prompt, img_b64, protocol, max_tokens=512, mime="image/png"):
+def _build_vision_payload(
+    model, prompt, img_b64, protocol, max_tokens=512, mime="image/png", disable_thinking=False
+):
     data_uri = f"data:{mime};base64,{img_b64}"
     if protocol == "ollama_chat":
-        return {
+        body = {
             "model": model,
             "stream": False,
             "options": {"temperature": 0},
@@ -405,14 +409,20 @@ def _build_vision_payload(model, prompt, img_b64, protocol, max_tokens=512, mime
                 }
             ],
         }
+        if disable_thinking:
+            body["think"] = False
+        return body
     if protocol == "ollama_generate":
-        return {
+        body = {
             "model": model,
             "stream": False,
             "options": {"temperature": 0},
             "prompt": prompt,
             "images": [img_b64],
         }
+        if disable_thinking:
+            body["think"] = False
+        return body
     if protocol == "anthropic_messages":
         return {
             "model": model,
@@ -464,7 +474,7 @@ def _build_vision_payload(model, prompt, img_b64, protocol, max_tokens=512, mime
         }
 
     # 默认 OpenAI Chat Completions 兼容格式
-    return {
+    body = {
         "model": model,
         "temperature": 0,
         "max_tokens": max_tokens,
@@ -481,6 +491,10 @@ def _build_vision_payload(model, prompt, img_b64, protocol, max_tokens=512, mime
             }
         ],
     }
+    if disable_thinking:
+        # 适配 Qwen3/4、vLLM、SGLang 等默认开启思考的 OpenAI 兼容网关
+        body["reasoning_effort"] = "off"
+    return body
 
 
 def _pil_to_b64(img, fmt="PNG", max_side=None):
@@ -542,8 +556,39 @@ def _crop_box_upright(page_img, box, scale_x, scale_y, pad_ratio=0.18):
     return crop
 
 
-def _sanitize_line_output(vlm_text, orig_text):
-    """清洗并校验单行 VLM 输出，防止拒答/废话/长篇幻觉污染文字层。"""
+def _is_trivial_noise_text(text):
+    """判断是否为极短纯标点/空白/噪点文本（不含任何中英文或数字字符）。"""
+    s = (text or "").strip()
+    if not s:
+        return True
+    if len(s) <= 2 and not any(ch.isalnum() for ch in s):
+        return True
+    return False
+
+
+def _is_plausible_refinement(orig_text, new_text, is_proofread=False):
+    """防幻觉护栏：拒绝把孤立标点/印章残字扩写成整句，或整页校对时串行覆盖长行。"""
+    orig_s = (orig_text or "").strip()
+    new_s = (new_text or "").strip()
+    if not new_s:
+        return False
+    # 孤立标点/空白短框禁止扩写成句子（如 "." -> "特此通知。"）
+    if _is_trivial_noise_text(orig_s) and len(new_s) > 2:
+        return False
+    if is_proofread:
+        # 整页校对：防止把单字/双字印章残片扩写成正文句子（如 "面" -> "乙方费用。"）
+        if 0 < len(orig_s) <= 2 and len(new_s) > 4:
+            return False
+        # 整页校对：长行相似度过低时视为疑似串行错位，保留离线 OCR 原文
+        if len(orig_s) >= 8:
+            sim = difflib.SequenceMatcher(None, orig_s, new_s).ratio()
+            if sim < 0.40:
+                return False
+    return True
+
+
+def _sanitize_line_output(vlm_text, orig_text, is_proofread=False):
+    """清洗并校验单行 VLM 输出，防止拒答/废话/长篇幻觉/串行污染文字层。"""
     if not vlm_text:
         return None
     cleaned = vlm_text.strip()
@@ -577,6 +622,8 @@ def _sanitize_line_output(vlm_text, orig_text):
     # 防止异常幻觉：长度超过原识别文本 4 倍且超过 60 字符时拒绝
     base_len = max(len(orig_text or ""), 4)
     if len(cleaned) > max(60, base_len * 4):
+        return None
+    if not _is_plausible_refinement(orig_text, cleaned, is_proofread=is_proofread):
         return None
     return cleaned
 
@@ -697,6 +744,7 @@ class VlmRefiner:
         local_only=True,
         prompt_scene="gov",
         custom_prompt="",
+        disable_thinking=False,
     ):
         self.url_info = resolve_vlm_url(url)
         self.local_only = bool(local_only)
@@ -715,12 +763,19 @@ class VlmRefiner:
         self.concurrency = max(1, min(16, int(concurrency)))
         self.prompt_scene = (prompt_scene or "gov").strip()
         self.custom_prompt = (custom_prompt or "").strip()
+        self.disable_thinking = bool(disable_thinking)
         self.headers = _build_headers(self.api_key, self.protocol)
 
     def _call_vision(self, prompt, img, max_tokens=512, fmt="PNG", max_side=None):
         img_b64, mime = _pil_to_b64(img, fmt=fmt, max_side=max_side)
         payload = _build_vision_payload(
-            self.model, prompt, img_b64, self.protocol, max_tokens=max_tokens, mime=mime
+            self.model,
+            prompt,
+            img_b64,
+            self.protocol,
+            max_tokens=max_tokens,
+            mime=mime,
+            disable_thinking=self.disable_thinking,
         )
         _, resp = _http_json_request(
             self.endpoint,
@@ -758,11 +813,14 @@ class VlmRefiner:
         target_indices = []
         for idx in ocr_indices:
             tb = tbs[idx]
+            text = tb.get("text", "")
+            # 跳过纯标点/空白噪点极短框，防止 VLM 对单个点号/线条残影产生幻觉扩写
+            if _is_trivial_noise_text(text):
+                continue
             if self.mode == "allLines":
                 target_indices.append(idx)
             else:
                 score = float(tb.get("score", 1.0))
-                text = tb.get("text", "")
                 if score < self.min_score or _looks_suspicious(text):
                     target_indices.append(idx)
 
@@ -815,7 +873,7 @@ class VlmRefiner:
             )
             try:
                 raw_out = self._call_vision(
-                    prompt, page_img, max_tokens=2048, fmt="JPEG", max_side=1600
+                    prompt, page_img, max_tokens=4096, fmt="JPEG", max_side=1600
                 )
                 fixes = _parse_json_object(raw_out)
                 if not isinstance(fixes, dict):
@@ -827,7 +885,9 @@ class VlmRefiner:
                         continue
                     if 0 <= local_i < len(batch_indices) and isinstance(v, str):
                         idx = batch_indices[local_i]
-                        cleaned = _sanitize_line_output(v, tbs[idx].get("text", ""))
+                        cleaned = _sanitize_line_output(
+                            v, tbs[idx].get("text", ""), is_proofread=True
+                        )
                         if cleaned and cleaned != tbs[idx].get("text"):
                             tbs[idx]["text"] = cleaned
                             tbs[idx]["score"] = max(float(tbs[idx].get("score", 0.0)), 0.99)

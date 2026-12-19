@@ -182,6 +182,11 @@ def get_doc_options():
         "min": 1,
         "max": 16,
     }
+    opts["doc.vlm.disableThinking"] = {
+        "title": "关闭思考模式（Qwen4 等）",
+        "toolTip": "适配 Qwen3/4、vLLM、SGLang 等默认开启思考的视觉模型：OpenAI 兼容请求传入 reasoning_effort=\"off\"，Ollama 传入 think=false，大幅提速并避免整页校对因思考耗尽 token 失败。",
+        "default": False,
+    }
     opts = initConfigDict(opts)  # 格式化
     return opts
 
