@@ -15,7 +15,7 @@ from io import BytesIO
 from umi_log import logger
 from .mission import Mission
 from .mission_ocr import MissionOCR
-from .ocr_pool import compute_auto_workers, OcrWorkerPool
+from .ocr_pool import compute_auto_workers, get_doc_worker_profile, OcrWorkerPool
 from ..ocr.tbpu import getParser
 from ..ocr.tbpu import IgnoreArea
 from ..ocr.tbpu.parser_tools.paragraph_parse import word_separator  # 上下句间隔符
@@ -33,6 +33,7 @@ from ..ocr.doc_enhance import (
 MinSize = 1080  # 最小渲染分辨率（兼容旧默认值）
 DefaultDpi = 300  # 默认高精渲染 DPI
 MaxRenderSide = 5600  # 单页渲染长边上限，防止超大幅面图纸内存暴涨
+MaxRenderSideHighDpi = 7600  # 高DPI(>=500)渲染长边上限，保证600 DPI A4不被压糊
 
 # 合法文件后缀
 DocSuf = [
@@ -191,6 +192,17 @@ class _MissionDocClass(Mission):
                 logger.warning("已勾选启用 VLM 视觉增强，但未填写接口地址 URL，将使用纯离线 CPU 模式。")
         return self.addMissionList(msnInfo, pageList)
 
+    def _get_max_render_side(self, target_dpi):
+        return MaxRenderSideHighDpi if int(target_dpi or DefaultDpi) >= 500 else MaxRenderSide
+
+    def _compute_tile_params(self, target_dpi):
+        dpi = int(target_dpi or DefaultDpi)
+        if dpi >= 500:
+            return 2000, 2600, 300
+        if dpi >= 380:
+            return 1800, 2600, 220
+        return 1800, 2600, 160
+
     def _compute_render_zoom(self, rect, target_dpi, high_acc_offline):
         w = max(abs(rect[2] - rect[0]), 1.0)
         h = max(abs(rect[3] - rect[1]), 1.0)
@@ -200,8 +212,9 @@ class _MissionDocClass(Mission):
             if m * zoom < MinSize:
                 zoom = MinSize / m
             max_side = max(w, h)
-            if max_side * zoom > MaxRenderSide:
-                zoom = max(1.0, MaxRenderSide / max_side)
+            max_render_side = self._get_max_render_side(target_dpi)
+            if max_side * zoom > max_render_side:
+                zoom = max(1.0, max_render_side / max_side)
             return zoom
         m = min(w, h)
         if m < MinSize:
@@ -215,14 +228,30 @@ class _MissionDocClass(Mission):
         return img
 
     def _append_image_tasks(
-        self, imgs, pil_img, origin_xy, scale_w, scale_h, high_acc_offline, remove_red_seal, tile_id_counter
+        self,
+        imgs,
+        pil_img,
+        origin_xy,
+        scale_w,
+        scale_h,
+        high_acc_offline,
+        remove_red_seal,
+        tile_id_counter,
+        target_dpi=DefaultDpi,
     ):
         proc_img = preprocess_page_image(
             pil_img, auto_contrast=high_acc_offline, remove_red_seal=remove_red_seal
         )
         if high_acc_offline:
+            max_tile_side, max_tile_width, overlap_px = self._compute_tile_params(
+                target_dpi
+            )
             tiles = build_adaptive_tiles(
-                proc_img, max_tile_side=1800, max_tile_width=2600, enable_column_split=True
+                proc_img,
+                max_tile_side=max_tile_side,
+                max_tile_width=max_tile_width,
+                enable_column_split=True,
+                overlap_px=overlap_px,
             )
         else:
             tiles = [
@@ -322,6 +351,7 @@ class _MissionDocClass(Mission):
                 high_acc_offline,
                 remove_red_seal,
                 tile_id_counter,
+                target_dpi=target_dpi,
             )
             if len(imgs) - before_cnt > 1:
                 has_tiled_ocr = True
@@ -388,6 +418,7 @@ class _MissionDocClass(Mission):
                         high_acc_offline,
                         remove_red_seal,
                         tile_id_counter,
+                        target_dpi=target_dpi,
                     )
                     if len(imgs) - before_cnt > 1:
                         has_tiled_ocr = True
@@ -584,7 +615,7 @@ class _MissionDocClass(Mission):
 
     def msnRunBatch(self, dictKey, msnInfo, msnList):
         argd = msnInfo.get("argd", {})
-        if not bool(argd.get("doc.autoMultiProcess", False)):
+        if not bool(argd.get("doc.autoMultiProcess", True)):
             return False
         if argd.get("doc.extractionMode", "mixed") == "textOnly":
             return False
@@ -596,11 +627,25 @@ class _MissionDocClass(Mission):
         if total <= 1:
             return False
 
-        plan = compute_auto_workers(total)
+        target_dpi = int(argd.get("doc.dpi", DefaultDpi) or DefaultDpi)
+        high_acc_offline = bool(argd.get("doc.highAccOffline", True))
+        vlm_obj = msnInfo.get("vlm")
+        local_vlm = bool(vlm_obj is not None and getattr(vlm_obj, "is_local", False))
+        profile = get_doc_worker_profile(
+            target_dpi=target_dpi,
+            high_acc_offline=high_acc_offline,
+            local_vlm=local_vlm,
+        )
+        plan = compute_auto_workers(
+            total,
+            max_workers_cap=profile["max_workers_cap"],
+            min_mem_mb_per_worker=profile["min_mem_mb_per_worker"],
+            reserve_mem_mb=profile["reserve_mem_mb"],
+            min_tasks=profile["min_pages"],
+        )
         if plan["workers"] <= 1:
             return False
 
-        high_acc_offline = bool(argd.get("doc.highAccOffline", True))
         ocrArgd = self._prepare_ocr_argd(argd, high_acc_offline)
         pool = OcrWorkerPool(
             plan["workers"],
@@ -615,8 +660,11 @@ class _MissionDocClass(Mission):
 
         logger.info(
             f"文档处理已启用自动多进程：物理核心={plan['phy_cores']}，"
-            f"可用内存={plan['avail_mb']}MB，进程数={worker_count}，"
-            f"单进程线程={plan['threads_per_worker']}，待处理页数={total}"
+            f"可用内存={plan['avail_mb']}MB，DPI={target_dpi}，"
+            f"并发上限={profile['max_workers_cap']}，"
+            f"单进程预估内存={profile['min_mem_mb_per_worker']}MB，"
+            f"进程数={worker_count}，单进程线程={plan['threads_per_worker']}，"
+            f"待处理页数={total}"
         )
 
         doc_path = msnInfo["path"]

@@ -241,10 +241,11 @@ def _split_range_whitespace(ink_counts, length, ds, max_tile_side, overlap_px=16
                 g_r += 1
             cut_px = int(round(((g_l + g_r) * 0.5) * ds))
             cut_px = max(cur + min_piece, min(length - 32, cut_px))
-            # 干净空白切分仍留 16px 微重叠，防止贴边笔画被裁剪
-            end_px = min(length, cut_px + 16)
+            # 干净空白切分仍留适量微重叠，防止贴边笔画被裁剪
+            clean_pad = max(16, int(round(overlap_px * 0.1)))
+            end_px = min(length, cut_px + clean_pad)
             ranges.append((cur, end_px, cur > 0, True))
-            cur = max(cur + 64, cut_px - 16)
+            cur = max(cur + 64, cut_px - clean_pad)
         else:
             # 无纯白缝隙，使用大重叠切分，由后续跨块去重合并
             end_px = min(length, target + overlap_px // 2)
@@ -254,7 +255,9 @@ def _split_range_whitespace(ink_counts, length, ds, max_tile_side, overlap_px=16
     return ranges
 
 
-def build_adaptive_tiles(img, max_tile_side=1800, max_tile_width=2600, enable_column_split=True):
+def build_adaptive_tiles(
+    img, max_tile_side=1800, max_tile_width=2600, enable_column_split=True, overlap_px=160
+):
     """
     对高分辨率页面进行空白感知自适应分块（必要时先按大横向空白分段并检测双栏纵缝）。
     注意：普通 300 DPI A4 页面宽约 2480px，默认仅按横向空白行分条（max_tile_side=1800），
@@ -387,7 +390,9 @@ def build_adaptive_tiles(img, max_tile_side=1800, max_tile_width=2600, enable_co
                     if data[off + gx] < thresh:
                         c += 1
                 local_row_ink.append(c)
-            y_slices = _split_range_whitespace(local_row_ink, rh, ds_y, max_tile_side)
+            y_slices = _split_range_whitespace(
+                local_row_ink, rh, ds_y, max_tile_side, overlap_px=overlap_px
+            )
         else:
             y_slices = [(0, rh, False, False)]
 
@@ -399,7 +404,9 @@ def build_adaptive_tiles(img, max_tile_side=1800, max_tile_width=2600, enable_co
                     if data[gy * gw + gx] < thresh:
                         c += 1
                 local_col_ink.append(c)
-            x_slices = _split_range_whitespace(local_col_ink, rw, ds_x, max_tile_width)
+            x_slices = _split_range_whitespace(
+                local_col_ink, rw, ds_x, max_tile_width, overlap_px=overlap_px
+            )
         else:
             x_slices = [(0, rw, False, False)]
 

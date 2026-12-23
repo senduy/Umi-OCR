@@ -37,11 +37,76 @@ def _detect_cpu_mem():
     return phy_cores, lgi_cores, avail_mb
 
 
+def get_doc_worker_profile(
+    target_dpi=300,
+    high_acc_offline=True,
+    local_vlm=False,
+    phy_cores=None,
+    avail_mb=None,
+):
+    """
+    根据目标渲染 DPI、离线高精度模式、是否启用本地 VLM 以及硬件资源，
+    返回文档多进程调度的动态资源画像：
+    {min_pages, max_workers_cap, min_mem_mb_per_worker, reserve_mem_mb}
+    """
+    if phy_cores is None or avail_mb is None:
+        det_phy, _, det_avail = _detect_cpu_mem()
+        if phy_cores is None:
+            phy_cores = det_phy
+        if avail_mb is None:
+            avail_mb = det_avail
+
+    if not high_acc_offline:
+        min_pages = 4
+        max_workers_cap = 6
+        min_mem_mb_per_worker = 600
+        reserve_mem_mb = 1200
+    else:
+        dpi = int(target_dpi or 300)
+        if dpi <= 250:
+            min_pages = 4
+            max_workers_cap = 6
+            min_mem_mb_per_worker = 600
+            reserve_mem_mb = 1200
+        elif dpi <= 350:
+            min_pages = 4
+            max_workers_cap = 5
+            min_mem_mb_per_worker = 750
+            reserve_mem_mb = 1400
+        elif dpi <= 450:
+            min_pages = 3
+            max_workers_cap = 4
+            min_mem_mb_per_worker = 1000
+            reserve_mem_mb = 1600
+        else:
+            min_pages = 2
+            max_workers_cap = (
+                3
+                if (avail_mb is not None and avail_mb >= 16384 and phy_cores >= 12)
+                else 2
+            )
+            min_mem_mb_per_worker = 1500
+            reserve_mem_mb = 2000
+
+    if local_vlm:
+        max_workers_cap = min(max_workers_cap, 2)
+        reserve_mem_mb = max(reserve_mem_mb, 2400)
+
+    return {
+        "min_pages": min_pages,
+        "max_workers_cap": max_workers_cap,
+        "min_mem_mb_per_worker": min_mem_mb_per_worker,
+        "reserve_mem_mb": reserve_mem_mb,
+    }
+
+
 def compute_auto_workers(
     task_count,
     max_workers_cap=6,
     min_mem_mb_per_worker=650,
     reserve_mem_mb=1200,
+    min_tasks=2,
+    cpu_leave_cores=1,
 ):
     """
     根据物理核心数、可用内存与任务数量，自动计算最优多进程数及每进程线程数。
@@ -52,7 +117,7 @@ def compute_auto_workers(
         task_count = int(task_count)
     except Exception:
         task_count = 1
-    if task_count <= 1:
+    if task_count < max(2, int(min_tasks)):
         return {
             "workers": 1,
             "threads_per_worker": max(1, lgi_cores),
@@ -61,15 +126,29 @@ def compute_auto_workers(
             "avail_mb": avail_mb,
         }
 
-    cpu_workers = 1 if phy_cores < 4 else (phy_cores // 2)
+    if phy_cores < 4:
+        cpu_workers = 1
+        usable_cores = phy_cores
+    elif phy_cores == 4:
+        cpu_workers = 2
+        usable_cores = 4
+    else:
+        usable_cores = max(2, phy_cores - max(0, int(cpu_leave_cores)))
+        cpu_workers = max(2, usable_cores // 2)
+
     if avail_mb is not None:
-        mem_workers = max(1, (avail_mb - reserve_mem_mb) // min_mem_mb_per_worker)
+        avail_for_workers = avail_mb - int(reserve_mem_mb)
+        mem_workers = (
+            max(1, avail_for_workers // max(1, int(min_mem_mb_per_worker)))
+            if avail_for_workers > 0
+            else 1
+        )
     else:
         mem_workers = cpu_workers
 
     workers = max(1, min(task_count, int(max_workers_cap), cpu_workers, mem_workers))
     if workers > 1:
-        threads_per_worker = max(2, phy_cores // workers)
+        threads_per_worker = max(2, usable_cores // workers)
     else:
         threads_per_worker = max(1, lgi_cores)
 

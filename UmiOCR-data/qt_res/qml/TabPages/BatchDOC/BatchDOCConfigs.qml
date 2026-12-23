@@ -75,7 +75,7 @@ Configs {
             },
             "dpi": {
                 "title": qsTr("渲染精度 (DPI)"),
-                "toolTip": qsTr("整页强制OCR及高精度复核时的页面渲染分辨率。300 DPI 可大幅提升小字与标点准确率。"),
+                "toolTip": qsTr("整页强制OCR及高精度复核时的页面渲染分辨率。300 DPI 为推荐平衡值；400/600 DPI 适合极小字号或 600 DPI 扫描档案（内存与耗时显著增加，程序会自动降低并发进程数）。"),
                 "default": 300,
                 "optionsList": [
                     [150, "150 DPI (" + qsTr("快速") + ")"],
@@ -83,6 +83,7 @@ Configs {
                     [250, "250 DPI"],
                     [300, "300 DPI (" + qsTr("推荐") + ")"],
                     [400, "400 DPI (" + qsTr("极清小字") + ")"],
+                    [600, "600 DPI (" + qsTr("超清微字/高耗内存") + ")"],
                 ],
             },
             "highAccOffline": {
@@ -92,8 +93,9 @@ Configs {
             },
             "autoMultiProcess": {
                 "title": qsTr("自动多进程加速"),
-                "default": false,
-                "toolTip": qsTr("不勾选：单进程顺序处理（最省内存）。\n勾选后：自动根据 CPU 物理核心数和可用内存拉起多个本地 OCR 进程并发识别，仍严格按原页码顺序生成双层 PDF，并在任务结束/暂停/停止时自动回收进程。"),
+                "default": true,
+                "advanced": true,
+                "toolTip": qsTr("默认已自动开启并隐藏于高级选项：程序会根据所选 DPI、CPU 物理核心数、可用内存与文档页数自动决定是否启用多进程及并发数（如 300 DPI 高并发、600 DPI 降并发防内存溢出，极短文档自动走单进程）。\n仅在低配机或希望强制单进程省资源时手动关闭。"),
             },
             "removeRedSeal": {
                 "title": qsTr("去除红色印章干扰"),

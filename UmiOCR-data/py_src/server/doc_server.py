@@ -73,7 +73,7 @@ def get_doc_options():
     }
     opts["doc.dpi"] = {
         "title": "渲染精度 (DPI)",
-        "toolTip": "整页强制OCR及高精度复核时的页面渲染分辨率。",
+        "toolTip": "整页强制OCR及高精度复核时的页面渲染分辨率。300 DPI 为推荐平衡值；400/600 DPI 适合极小字号或 600 DPI 扫描档案（内存与耗时显著增加，程序会自动降低并发进程数）。",
         "default": 300,
         "optionsList": [
             [150, "150 DPI"],
@@ -81,6 +81,7 @@ def get_doc_options():
             [250, "250 DPI"],
             [300, "300 DPI"],
             [400, "400 DPI"],
+            [600, "600 DPI"],
         ],
     }
     opts["doc.highAccOffline"] = {
@@ -90,8 +91,8 @@ def get_doc_options():
     }
     opts["doc.autoMultiProcess"] = {
         "title": "自动多进程加速",
-        "toolTip": "默认关闭（单进程）；设为 true 后根据 CPU 物理核心数与可用内存自动启动多进程并发识别，并严格按原页码顺序输出。",
-        "default": False,
+        "toolTip": "默认开启：根据所选 DPI、CPU 物理核心数、可用内存与文档页数自动决定是否启用多进程及并发数（如 300 DPI 高并发、600 DPI 降并发防内存溢出，极短文档自动走单进程），并严格按原页码顺序输出；设为 false 可强制单进程。",
+        "default": True,
     }
     opts["doc.removeRedSeal"] = {
         "title": "去除红色印章干扰",

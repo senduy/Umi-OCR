@@ -133,7 +133,7 @@ class __MissionOcrClass(Mission):
 
     def msnRunBatch(self, dictKey, msnInfo, msnList):
         argd = msnInfo.get("argd", {})
-        if not bool(argd.get("mission.autoMultiProcess", False)):
+        if not bool(argd.get("mission.autoMultiProcess", True)):
             return False
         self._msnMutex.lock()
         pending_items = list(msnList)
@@ -142,7 +142,7 @@ class __MissionOcrClass(Mission):
         if total <= 1:
             return False
 
-        plan = compute_auto_workers(total)
+        plan = compute_auto_workers(total, min_tasks=4)
         if plan["workers"] <= 1:
             return False
 

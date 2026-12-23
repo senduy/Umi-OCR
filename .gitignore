@@ -37,3 +37,5 @@ UmiOCR-data/temp_doc
 # 排除缓存
 **__pycache__**
 UmiOCR-data/i18n/_
+# 项目临时文件
+tmp/

@@ -738,7 +738,7 @@
     <h3 style="margin:20px 0 6px;font-size:14.5px;color:#334155;">点击「一键套用：档案扫描直出」后会自动开启以下配置：</h3>
     <div class="preset-grid">
       <div class="preset-item"><span class="ck">✓</span><span><strong>简体中文 (PP-OCRv4)</strong><small>印刷体/细宋体零吞字、零日文乱码</small></span></div>
-      <div class="preset-item"><span class="ck">✓</span><span><strong>整页强制 OCR · 300 DPI</strong><small>清晰保留小字与标点细节</small></span></div>
+      <div class="preset-item"><span class="ck">✓</span><span><strong>整页强制 OCR · 300 DPI</strong><small>平衡速度与精度；微字或 600 DPI 档案可改选 400 / 600 DPI（高耗内存，自动降并发）</small></span></div>
       <div class="preset-item"><span class="ck">✓</span><span><strong>离线 CPU 精度增强</strong><small>已修复稀疏白底公文误锐化问题</small></span></div>
       <div class="preset-item"><span class="ck">✓</span><span><strong>去除红色印章干扰</strong><small>恢复公章/骑缝章下方压住的黑字</small></span></div>
       <div class="preset-item"><span class="ck">✓</span><span><strong>公文格式自动纠偏 + 清理旧隐藏层</strong><small>修复错配六角括号，防止双层叠字</small></span></div>
@@ -882,12 +882,12 @@
     <h2 class="card-title"><span class="step-icon">6</span>大批量提速 &amp; 可选 VLM（Qwen4）增强</h2>
     <div class="grid-2">
       <div class="step-card">
-        <h3 style="margin-top:0;">多核并发提速（纯离线）</h3>
-        <p>在【文档处理】勾选 <span class="ui-pill">自动多进程加速</span>。</p>
+        <h3 style="margin-top:0;">多核并发提速（纯离线，默认自动开启）</h3>
+        <p><span class="ui-pill">自动多进程加速</span> <strong>默认已自动开启</strong>，并收起在【文档处理 → 高级选项】中（无需手动勾选）。</p>
         <ul class="clean-list" style="margin-top:6px;">
-          <li>按 CPU 核心数与可用内存自动启动多个本地 OCR 进程并发识别。</li>
-          <li>仍严格按原始页码顺序合成双层 PDF。</li>
-          <li>任务结束、暂停或停止时会自动回收子进程，避免残留占内存。</li>
+          <li>根据所选 DPI、CPU 物理核心数、可用内存与文档页数动态调整并发数（如 300 DPI 提高并发、600 DPI 自动降并发防内存溢出，极短文档自动走单进程）。</li>
+          <li>仍严格按原始页码顺序合成双层 PDF，并在任务结束、暂停或停止时自动回收子进程。</li>
+          <li>仅在低配机或希望强制单进程省资源时，可在高级选项中手动关闭。</li>
         </ul>
       </div>
       <div class="step-card">
