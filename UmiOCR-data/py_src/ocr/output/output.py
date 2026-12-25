@@ -30,3 +30,6 @@ class Output:
 
     def onEnd(self):  # 结束输出。
         pass
+
+    def close(self):  # 释放输出器占用的资源/文件句柄（不保存），用于任务中断或异常清理
+        pass

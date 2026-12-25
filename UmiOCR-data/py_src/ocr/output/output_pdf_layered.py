@@ -69,36 +69,41 @@ class OutputPdfLayered(Output):
     def _getPDF(self, path):
         # https://github.com/pymupdf/PyMuPDF-Utilities/blob/master/examples/convert-document/convert.py
         doc = fitz.open(path)
-        # 如果已加密，则尝试解密
-        if doc.is_encrypted and not doc.authenticate(self.password):
-            raise Exception(
-                f'The document is encrypted, and the password "{self.password}" is incorrect.\n文档已加密，输入密码不正确。'
-            )
-        if doc.is_pdf:
-            return doc
-        b = doc.convert_to_pdf()  # 转换为PDF格式的二进制数据
-        pdf = fitz.open("pdf", b)  # 创建PDF文档对象
         try:
-            pdf.set_toc(doc.get_toc())  # 复制原始文档的目录
-        except Exception:
-            logger.warning("pdf.set_toc error", exc_info=True, stack_info=True)
-        # 复制原始文档的元数据（如作者、标题等）
-        meta = doc.metadata
-        if not meta["producer"]:
-            meta["producer"] = "Umi-OCR & PyMuPDF v" + fitz.VersionBind
-        if not meta["creator"]:
-            meta["creator"] = "Umi-OCR & PyMuPDF PDF converter"
-        pdf.set_metadata(meta)
-        # 复制原始文档的链接
-        for pinput in doc:
-            links = pinput.get_links()
-            pout = pdf[pinput.number]
-            for link in links:
-                if link["kind"] == fitz.LINK_NAMED:  # 不处理 named links
-                    continue
-                pout.insert_link(link)  # 写入新文档
-        doc.close()  # 释放原文档
-        return pdf
+            # 如果已加密，则尝试解密
+            if doc.is_encrypted and not doc.authenticate(self.password):
+                raise Exception(
+                    f'The document is encrypted, and the password "{self.password}" is incorrect.\n文档已加密，输入密码不正确。'
+                )
+            if doc.is_pdf:
+                res_doc = doc
+                doc = None
+                return res_doc
+            b = doc.convert_to_pdf()  # 转换为PDF格式的二进制数据
+            pdf = fitz.open("pdf", b)  # 创建PDF文档对象
+            try:
+                pdf.set_toc(doc.get_toc())  # 复制原始文档的目录
+            except Exception:
+                logger.warning("pdf.set_toc error", exc_info=True, stack_info=True)
+            # 复制原始文档的元数据（如作者、标题等）
+            meta = doc.metadata
+            if not meta["producer"]:
+                meta["producer"] = "Umi-OCR & PyMuPDF v" + fitz.VersionBind
+            if not meta["creator"]:
+                meta["creator"] = "Umi-OCR & PyMuPDF PDF converter"
+            pdf.set_metadata(meta)
+            # 复制原始文档的链接
+            for pinput in doc:
+                links = pinput.get_links()
+                pout = pdf[pinput.number]
+                for link in links:
+                    if link["kind"] == fitz.LINK_NAMED:  # 不处理 named links
+                        continue
+                    pout.insert_link(link)  # 写入新文档
+            return pdf
+        finally:
+            if doc is not None:
+                doc.close()  # 释放原文档
 
     # 兼容保留：按解析式直接计算适配宽度的字号
     def _calculateFontSize(self, text, w, h):
@@ -333,24 +338,36 @@ class OutputPdfLayered(Output):
                     page, text, trailing_space, p0, p1, p2, p3, protation
                 )
 
+    def close(self):  # 释放底层 PyMuPDF 文档句柄（不保存，幂等）
+        pdf = self.pdf
+        self.pdf = None
+        if pdf is not None:
+            try:
+                pdf.close()
+            except Exception:
+                logger.warning("关闭 PDF 句柄失败。", exc_info=True)
+
     def onEnd(self):  # 结束时保存。
         if not self.pdf:
             return
-        # 删除未处理的页数
-        for i in range(len(self.pdf) - 1, -1, -1):
-            if i not in self.existentPages:
-                self.pdf.delete_page(i)
-        logger.info(f"保存{len(self.pdf)}页PDF：{self.outputPath}")
-        if self.isInsertFont:  # 有任意页面嵌入字体，则构建字体子集
-            try:  # 对于部分PDF，如用txt直接打印的，构建字体子集会失败。
-                self.pdf.subset_fonts()  # 构建字体子集，减小文件大小。需要 fontTools 库
-            except Exception:  # TODO: 失败原因？可能文件中实际并没有字体？
-                logger.error("构建字体子集失败。", exc_info=True, stack_info=True)
-            # 保存：压缩并进行3级垃圾回收。等同 ez_save
-            self.save(self.pdf, self.outputPath, deflate=True, garbage=3)
-        else:
-            # 无嵌入字体，则直接保存，不压缩
-            self.save(self.pdf, self.outputPath)
+        try:
+            # 删除未处理的页数
+            for i in range(len(self.pdf) - 1, -1, -1):
+                if i not in self.existentPages:
+                    self.pdf.delete_page(i)
+            logger.info(f"保存{len(self.pdf)}页PDF：{self.outputPath}")
+            if self.isInsertFont:  # 有任意页面嵌入字体，则构建字体子集
+                try:  # 对于部分PDF，如用txt直接打印的，构建字体子集会失败。
+                    self.pdf.subset_fonts()  # 构建字体子集，减小文件大小。需要 fontTools 库
+                except Exception:  # TODO: 失败原因？可能文件中实际并没有字体？
+                    logger.error("构建字体子集失败。", exc_info=True, stack_info=True)
+                # 保存：压缩并进行3级垃圾回收。等同 ez_save
+                self.save(self.pdf, self.outputPath, deflate=True, garbage=3)
+            else:
+                # 无嵌入字体，则直接保存，不压缩
+                self.save(self.pdf, self.outputPath)
+        finally:
+            self.close()
 
     def save(self, pdf, path, **options):  # 保存并关闭 pdf 对象
         try:
@@ -362,12 +379,23 @@ class OutputPdfLayered(Output):
             logger.warning(f"保存PDF失败。 path: {path}", exc_info=True)
             try:
                 pdf.save(tempPath, **options)
-                pdf.close()
             except Exception as e1:
                 logger.error(
                     f"保存PDF到临时路径失败。 tempPath: {tempPath}", exc_info=True
                 )
+                try:
+                    pdf.close()
+                except Exception:
+                    logger.warning("关闭 PDF 句柄失败。", exc_info=True)
+                if self.pdf is pdf:
+                    self.pdf = None
                 raise Exception(f"[Error] Unable to save PDF to [{tempPath}]: {e1}")
+            try:
+                pdf.close()
+            except Exception:
+                logger.warning("关闭 PDF 句柄失败。", exc_info=True)
+            if self.pdf is pdf:
+                self.pdf = None
             # 已保存到 .temp 并 close 原对象，尝试替换文件
             try:
                 if os.path.exists(path):
@@ -382,4 +410,9 @@ class OutputPdfLayered(Output):
                     f"[Warning] Unable to save PDF: [{path}]. Exception: {e2}. Saved to temporary path: [{tempPath}]."
                 )
         else:  # 正常结束
-            pdf.close()
+            try:
+                pdf.close()
+            except Exception:
+                logger.warning("关闭 PDF 句柄失败。", exc_info=True)
+            if self.pdf is pdf:
+                self.pdf = None

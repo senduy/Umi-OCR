@@ -101,96 +101,107 @@ class _MissionDocClass(Mission):
             doc = fitz.open(msnPath)
         except Exception as e:
             return f"[Error] fitz.open error: {msnPath} {e}"
-        if doc.is_encrypted and not doc.authenticate(password):
-            if password:
-                msg = f"[Error] Incorrect password. 文档已加密，密码错误。 [{password}]"
-            else:
-                msg = "[Error] Doc encrypted. 文档已加密，请提供密码。"
-            return msg
-        msnInfo["doc"] = doc
-        msnInfo["path"] = msnPath
-        msnInfo["password"] = password
-        # =============== 拦截 onEnd ===============
-        msnInfo["sourceOnEnd"] = msnInfo["onEnd"] if "onEnd" in msnInfo else None
-        msnInfo["onEnd"] = self._preOnEnd
-        # =============== pageRange 页面范围 ===============
-        page_count = doc.page_count
-        if len(pageList) == 0:
-            if isinstance(pageRange, (tuple, list)) and len(pageRange) == 2:
-                a, b = pageRange[0], pageRange[1]
-                if a < 0:
-                    a += page_count + 1
-                if b < 0:
-                    b += page_count + 1
-                if a < 1:
-                    return f"[Error] pageRange {pageRange} 范围起始不能小于1"
-                if b > page_count:
-                    return f"[Error] pageRange {pageRange} 范围结束不能大于页数 {doc.page_count}"
-                if a > b:
-                    return f"[Error] pageRange {pageRange} 范围错误"
-                pageList = list(range(a - 1, b))
-            else:
-                pageList = list(range(0, page_count))
-        # 检查页数列表合法性
-        if len(pageList) == 0:
-            return "[Error] 页数列表为空"
-        for p in pageList:
-            if not isinstance(p, int):
-                return "[Error] 页数列表内容非整数"
-            if not 0 <= p < page_count:
-                return f"[Error] 页数列表超出 1~{page_count} 范围"
-        msnInfo["pageList"] = pageList
-        # =============== tbpu文本块后处理 msnInfo["tbpu"] ===============
-        argd = msnInfo["argd"]  # 参数
-        msnInfo["tbpu"] = []
-        msnInfo["ignoreArea"] = {}
-        # 忽略区域
-        if "tbpu.ignoreArea" in argd:
-            iArea = argd["tbpu.ignoreArea"]
-            if isinstance(iArea, list) and len(iArea) > 0:
-                msnInfo["ignoreArea"]["obj"] = IgnoreArea(iArea)
-                # 范围，负数转为倒数第x页
-                igStart = argd.get("tbpu.ignoreRangeStart", 1)
-                igEnd = argd.get("tbpu.ignoreRangeEnd", page_count)
-                if igStart < 0:
-                    igStart += page_count + 1
-                if igEnd < 0:
-                    igEnd += page_count + 1
-                msnInfo["ignoreArea"]["start"] = igStart - 1  # -1是将起始1页转为起始0页
-                msnInfo["ignoreArea"]["end"] = igEnd - 1
-                logger.debug(f"忽略区域范围： {igStart} ~ {igEnd} 。")
-        # 获取排版解析器对象
-        if "tbpu.parser" in argd:
-            msnInfo["tbpu"].append(getParser(argd["tbpu.parser"]))
-        # 可选 VLM 视觉模型增强（默认关闭，纯离线 CPU 运行不加载不联网）
-        msnInfo["vlm"] = None
-        if argd.get("doc.vlmEnable", False):
-            vlm_url = str(argd.get("doc.vlm.url", "") or "").strip()
-            if vlm_url:
-                try:
-                    from ..ocr.vlm_client import VlmRefiner
+        submitted = False
+        try:
+            if doc.is_encrypted and not doc.authenticate(password):
+                if password:
+                    msg = f"[Error] Incorrect password. 文档已加密，密码错误。 [{password}]"
+                else:
+                    msg = "[Error] Doc encrypted. 文档已加密，请提供密码。"
+                return msg
+            msnInfo["doc"] = doc
+            msnInfo["path"] = msnPath
+            msnInfo["password"] = password
+            # =============== 拦截 onEnd ===============
+            msnInfo["sourceOnEnd"] = msnInfo["onEnd"] if "onEnd" in msnInfo else None
+            msnInfo["onEnd"] = self._preOnEnd
+            # =============== pageRange 页面范围 ===============
+            page_count = doc.page_count
+            if len(pageList) == 0:
+                if isinstance(pageRange, (tuple, list)) and len(pageRange) == 2:
+                    a, b = pageRange[0], pageRange[1]
+                    if a < 0:
+                        a += page_count + 1
+                    if b < 0:
+                        b += page_count + 1
+                    if a < 1:
+                        return f"[Error] pageRange {pageRange} 范围起始不能小于1"
+                    if b > page_count:
+                        return f"[Error] pageRange {pageRange} 范围结束不能大于页数 {doc.page_count}"
+                    if a > b:
+                        return f"[Error] pageRange {pageRange} 范围错误"
+                    pageList = list(range(a - 1, b))
+                else:
+                    pageList = list(range(0, page_count))
+            # 检查页数列表合法性
+            if len(pageList) == 0:
+                return "[Error] 页数列表为空"
+            for p in pageList:
+                if not isinstance(p, int):
+                    return "[Error] 页数列表内容非整数"
+                if not 0 <= p < page_count:
+                    return f"[Error] 页数列表超出 1~{page_count} 范围"
+            msnInfo["pageList"] = pageList
+            # =============== tbpu文本块后处理 msnInfo["tbpu"] ===============
+            argd = msnInfo["argd"]  # 参数
+            msnInfo["tbpu"] = []
+            msnInfo["ignoreArea"] = {}
+            # 忽略区域
+            if "tbpu.ignoreArea" in argd:
+                iArea = argd["tbpu.ignoreArea"]
+                if isinstance(iArea, list) and len(iArea) > 0:
+                    msnInfo["ignoreArea"]["obj"] = IgnoreArea(iArea)
+                    # 范围，负数转为倒数第x页
+                    igStart = argd.get("tbpu.ignoreRangeStart", 1)
+                    igEnd = argd.get("tbpu.ignoreRangeEnd", page_count)
+                    if igStart < 0:
+                        igStart += page_count + 1
+                    if igEnd < 0:
+                        igEnd += page_count + 1
+                    msnInfo["ignoreArea"]["start"] = igStart - 1  # -1是将起始1页转为起始0页
+                    msnInfo["ignoreArea"]["end"] = igEnd - 1
+                    logger.debug(f"忽略区域范围： {igStart} ~ {igEnd} 。")
+            # 获取排版解析器对象
+            if "tbpu.parser" in argd:
+                msnInfo["tbpu"].append(getParser(argd["tbpu.parser"]))
+            # 可选 VLM 视觉模型增强（默认关闭，纯离线 CPU 运行不加载不联网）
+            msnInfo["vlm"] = None
+            if argd.get("doc.vlmEnable", False):
+                vlm_url = str(argd.get("doc.vlm.url", "") or "").strip()
+                if vlm_url:
+                    try:
+                        from ..ocr.vlm_client import VlmRefiner
 
-                    msnInfo["vlm"] = VlmRefiner(
-                        url=vlm_url,
-                        api_key=str(argd.get("doc.vlm.apiKey", "") or ""),
-                        model=str(argd.get("doc.vlm.model", "") or ""),
-                        mode=str(argd.get("doc.vlm.mode", "lowScore") or "lowScore"),
-                        min_score=float(argd.get("doc.vlm.minScore", 0.90) or 0.90),
-                        timeout=int(argd.get("doc.vlm.timeout", 60) or 60),
-                        concurrency=int(argd.get("doc.vlm.concurrency", 4) or 4),
-                        local_only=bool(argd.get("doc.vlm.localOnly", True)),
-                        prompt_scene=str(argd.get("doc.vlm.promptScene", "gov") or "gov"),
-                        custom_prompt=str(argd.get("doc.vlm.customPrompt", "") or ""),
-                        disable_thinking=bool(argd.get("doc.vlm.disableThinking", False)),
-                    )
-                    logger.info(
-                        f"已启用 VLM 视觉增强：{msnInfo['vlm'].url_info['kind_label']} -> {msnInfo['vlm'].endpoint}"
-                    )
-                except Exception as e:
-                    logger.error(f"初始化 VLM 增强器失败，将回退至纯离线 CPU 模式：{e}")
-            else:
-                logger.warning("已勾选启用 VLM 视觉增强，但未填写接口地址 URL，将使用纯离线 CPU 模式。")
-        return self.addMissionList(msnInfo, pageList)
+                        msnInfo["vlm"] = VlmRefiner(
+                            url=vlm_url,
+                            api_key=str(argd.get("doc.vlm.apiKey", "") or ""),
+                            model=str(argd.get("doc.vlm.model", "") or ""),
+                            mode=str(argd.get("doc.vlm.mode", "lowScore") or "lowScore"),
+                            min_score=float(argd.get("doc.vlm.minScore", 0.90) or 0.90),
+                            timeout=int(argd.get("doc.vlm.timeout", 60) or 60),
+                            concurrency=int(argd.get("doc.vlm.concurrency", 4) or 4),
+                            local_only=bool(argd.get("doc.vlm.localOnly", True)),
+                            prompt_scene=str(argd.get("doc.vlm.promptScene", "gov") or "gov"),
+                            custom_prompt=str(argd.get("doc.vlm.customPrompt", "") or ""),
+                            disable_thinking=bool(argd.get("doc.vlm.disableThinking", False)),
+                        )
+                        logger.info(
+                            f"已启用 VLM 视觉增强：{msnInfo['vlm'].url_info['kind_label']} -> {msnInfo['vlm'].endpoint}"
+                        )
+                    except Exception as e:
+                        logger.error(f"初始化 VLM 增强器失败，将回退至纯离线 CPU 模式：{e}")
+                else:
+                    logger.warning("已勾选启用 VLM 视觉增强，但未填写接口地址 URL，将使用纯离线 CPU 模式。")
+            msnID = self.addMissionList(msnInfo, pageList)
+            submitted = not (isinstance(msnID, str) and msnID.startswith("[Error]"))
+            return msnID
+        finally:
+            if not submitted:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+                msnInfo.pop("doc", None)
 
     def _get_max_render_side(self, target_dpi):
         return MaxRenderSideHighDpi if int(target_dpi or DefaultDpi) >= 500 else MaxRenderSide
@@ -856,8 +867,14 @@ class _MissionDocClass(Mission):
 
     # 结束前的处理
     def _preOnEnd(self, msnInfo, msg):
-        # 先关闭文档对象，再触发原本的 onEnd ，防止新文档保存到原路径时的冲突
-        msnInfo["doc"].close()
+        # 先关闭文档对象，再触发原本的 onEnd ，防止新文档保存到原路径或清理临时 PDF 时的冲突
+        doc = msnInfo.get("doc")
+        msnInfo["doc"] = None
+        if doc is not None:
+            try:
+                doc.close()
+            except Exception:
+                logger.warning("关闭源文档句柄失败。", exc_info=True)
         if msnInfo["sourceOnEnd"]:
             msnInfo["sourceOnEnd"](msnInfo, msg)
 

@@ -83,6 +83,12 @@ def _compute_group_page_count(image_paths: List[str]) -> int:
     return max(1, total)
 
 
+def _is_temp_archive_file(filename: str) -> bool:
+    """跳过遗留的临时中间 PDF（如 umi_arc_*.pdf / .umi_arc_*.pdf），防止被当作正常文档重复导入。"""
+    low = os.path.basename(filename).lower()
+    return low.startswith(("umi_arc_", ".umi_arc_")) and low.endswith(".pdf")
+
+
 def discover_archive_and_docs(
     paths: List[str],
     doc_sufs: List[str],
@@ -173,6 +179,8 @@ def discover_archive_and_docs(
                     img_files = []
                     doc_files = []
                     for fn in files:
+                        if _is_temp_archive_file(fn):
+                            continue
                         full = os.path.join(root, fn)
                         if not os.path.isfile(full):
                             continue
@@ -193,6 +201,8 @@ def discover_archive_and_docs(
                 img_files = []
                 doc_files = []
                 for fn in os.listdir(p):
+                    if _is_temp_archive_file(fn):
+                        continue
                     full = os.path.join(p, fn)
                     if not os.path.isfile(full):
                         continue
